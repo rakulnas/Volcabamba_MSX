@@ -4,14 +4,14 @@ from pathlib import Path
 import hashlib, json, re, sys
 
 root=Path(__file__).resolve().parents[1]
-rom_path=Path(sys.argv[1]) if len(sys.argv)>1 else root/'out/VOLCABAMBA_MSX2_TURBOR_HYBRID_H02.rom'
+rom_path=Path(sys.argv[1]) if len(sys.argv)>1 else root/'out/VOLCABAMBA_MSX_HYBRID_H03.rom'
 rom=rom_path.read_bytes()
 assert len(rom)==524288 and rom[:2]==b'AB', 'Invalid MSX/ASCII16 cartridge ROM'
 assert rom[20*16384:20*16384+2]==b'VE'
 assert rom[21*16384:21*16384+2]==b'VE'
 assert rom[20*16384+2:20*16384+4]==b'Z\x01'
 assert rom[21*16384+2:21*16384+4]==b'R\x01'
-assert rom[22*16384:]==b'\xff'*(10*16384), 'Unexpected ROM data in unused banks'
+assert rom[23*16384:]==b'\xff'*(9*16384), 'Unexpected ROM data in unused banks (bank 22 = MSX1 engine)'
 
 src=(root/'src/engine/engine.asm').read_text()
 assert '    xor a\n    ld hl,EN_BASE\n    ld de,EN_BASE+1\n    ld bc,279' in src, 'Boss enemy pool zero-fill missing'

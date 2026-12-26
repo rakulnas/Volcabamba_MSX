@@ -6,6 +6,7 @@ include "../shared/hybrid.inc"
 ;
 ;   BOOT -> detect MSX generation -> detect VDP -> detect turboR/R800
 ;        -> select runtime engine bank -> switch CPU -> start game
+;   MSX1 (MSXVER=0, TMS9918) -> ENGINE_MSX1 (bank 22) if 16 KiB RAM at C000h
 ;
 ; The player never chooses anything.  Test overrides (hold while booting):
 ;   N : force the Z80 engine (on turboR the CPU also stays in Z80 mode)
@@ -219,8 +220,48 @@ hyb_block_init:
 hyb_magic_text:
     db "VHYB"
 
-; ---------------- MSX1: polite notice instead of a hang -----------------------
+; ---------------- MSX1: dedicated TMS9918 runtime ----------------------------
 boot_msx1:
+    if TURBOR_ONLY
+    jp boot_turbor_required
+    else
+    ; The engines use page-3 RAM from C000h (16 KiB machines have C000h-FFFFh).
+    ld hl,0xC000
+    call boot_ram_probe
+    jp nz,boot_msx1_noram
+    ld hl,0xD000
+    call boot_ram_probe
+    jp nz,boot_msx1_noram
+    call hyb_block_check
+    xor a
+    ld (HYB_MSXVER),a
+    ld (HYB_FORCE),a
+    ld (HYB_CPU),a
+    ld a,0xFF
+    ld (HYB_VDP_ID),a      ; TMS9918/9929 family
+    ld a,ENGINE_KIND_MSX1
+    ld (HYB_ENGINE),a
+    ld a,ENGINE_MSX1_BANK
+    jp boot_start_engine
+    endif
+
+; HL = address -> Z if it behaves as RAM (contents restored)
+boot_ram_probe:
+    ld b,(hl)
+    ld a,0x5A
+    ld (hl),a
+    ld a,(hl)
+    cp 0x5A
+    jp nz,boot_ram_probe_end
+    ld a,0xA5
+    ld (hl),a
+    ld a,(hl)
+    cp 0xA5
+boot_ram_probe_end:
+    ld (hl),b
+    ret
+
+boot_msx1_noram:
     ei
     call INITXT
     ld hl,msg_msx1
@@ -255,7 +296,8 @@ msg_msx1:
     db 13,10,13,10
     db " VOLCABAMBA",13,10
     db " LIFE FORTRESS VOLCABAMBA",13,10,13,10
-    db " MSX2 OR HIGHER REQUIRED",13,10,13,10
+    db " 16 KB RAM REQUIRED",13,10,13,10
+    db " MSX1        : TMS9918 ENGINE",13,10
     db " MSX2 / MSX2+ : Z80 ENGINE",13,10
     db " MSX turboR  : R800 ENGINE",13,10,0
 msg_turbor_required:

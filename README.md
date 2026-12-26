@@ -1,4 +1,14 @@
-# Volcabamba MSX2 / turboR — repositorio canónico
+# Volcabamba MSX — repositorio canónico
+
+## Estado — 26 de diciembre de 2026 (H03)
+
+**Un solo cartucho para MSX1, MSX2, MSX2+ y turboR.** El arranque elige motor:
+MSX1 → motor TMS9918 (banco 22), MSX2/MSX2+ → Z80 (banco 20), turboR → R800 (banco 21).
+Compilar: `bash build.sh` (Python 3 + Pillow). Salidas: `out/VOLCABAMBA_MSX_HYBRID_H03.rom`
+y `out/VOLCABAMBA_MSX_TURBOR_ONLY_H03.rom`. Pruebas en emulador: `python3 tools/emu/run_emu_tests.py`.
+Detalle, fallos corregidos y pendientes: [H03](docs/H03_MSX1_Y_REPASO_2026-12-26.md).
+
+---
 
 Port nativo para MSX2 y MSX turboR, basado en el juego original HSP y la comparación con la fuente Mega Drive FIX23.
 

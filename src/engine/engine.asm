@@ -2,6 +2,24 @@ include "../shared/bios.inc"
 include "../shared/hybrid.inc"
 include "../../generated/full_constants.inc"
 
+; VRAM writers.  MSX2/turboR engines call the BIOS directly (unchanged bytes);
+; the MSX1 engine routes every upload through TMS9918 adapters.
+    if MSX1 == 0
+VLDIRVM        equ ldirvm
+VFILVRM        equ filvrm
+    endif
+SPR_COL1       equ 0xD700 ; MSX1: 32 sprite colours (sprite mode 1, one per sprite)
+SAT_ROT1       equ 0xD720 ; MSX1: SAT priority rotation
+M1_N           equ 0xD721
+M1_K           equ 0xD722
+M1_R           equ 0xD723
+M1_I           equ 0xD724
+M1_OUT         equ 0xD725
+M1_VAL         equ 0xD726
+M1_SRC         equ 0xD728 ; word
+M1_HIST        equ 0xD730 ; 16 bytes
+SAT1BUF        equ 0xD780 ; 128 bytes, TMS SAT being built
+
 ; VOLCABAMBA_MSX2_TURBOR_HYBRID - runtime engine (one source, two modules)
 ;   TURBO=0 -> ENGINE_Z80  (ASCII16 bank 20): MSX2 / MSX2+, faithful + optimised
 ;   TURBO=1 -> ENGINE_R800 (ASCII16 bank 21): turboR, same game logic, extended
@@ -55,7 +73,7 @@ TMP_EY         equ 0xC02B
 CHECK_X        equ 0xC02C
 CHECK_Y        equ 0xC02D
 EN_PTR         equ 0xC02E ; word
-TMP_PARAM      equ 0xC02F
+TMP_PARAM      equ 0xC030 ; was 0xC02F = high byte of EN_PTR (corrupted the enemy pointer)
 ; BASE12 deep parity pools. The original engine has 40 logical enemy slots
 ; and 20 enemy projectile slots. Keep that logical capacity even though the MSX2
 ; hardware renderer can display fewer sprites on one scanline.
@@ -213,10 +231,14 @@ game_sentinel_sprite_colors equ game_sentinel_colors_ptr
 org 0x4000
 engine_header:
     db ENGINE_SIG0,ENGINE_SIG1
+    if MSX1
+    db ENGINE_KIND_MSX1
+    else
     if TURBO
     db ENGINE_KIND_R800
     else
     db ENGINE_KIND_Z80
+    endif
     endif
     db ENGINE_ABI
     dw engine_end-0x4000
@@ -224,6 +246,25 @@ engine_header:
 
 engine_start:
     di
+    ; Power-on RAM is random on real hardware (00h on MSX2 emulators, FFh on
+    ; MSX1 ones): several variables were read before being written, so every
+    ; engine starts from cleared work RAM (C000h-C7FFh, D000h-D7FFh).
+    ld hl,0xC000
+    ld de,0xC001
+    ld bc,0x07FF
+    xor a
+    ld (hl),a
+    ldir
+    ld hl,0xD000
+    ld de,0xD001
+    ld bc,0x07FF
+    xor a
+    ld (hl),a
+    ldir
+    ; Original screens have a black border/backdrop; BIOS CHGMOD takes R#7
+    ; from BDRCLR (blue 4 by default), which coloured title/AREA/ending blue.
+    xor a
+    ld (BDRCLR),a
     call enable_cart_page2
     ; Rotation (sprite multiplexing over frames) is an R800-engine enhancement.
     xor a
@@ -234,6 +275,12 @@ engine_start:
     ld a,(HYB_CFG)
     and HCFG_ENHANCED
     ld (RL_ROTATE),a
+    endif
+    if MSX1
+    ; TMS9918: 4 sprites per line -> always multiplex over frames.
+    ld a,1
+    ld (RL_ROTATE),a
+    call msx1_sprite_reset
     endif
     ; ASCII16: this engine bank stays fixed at 4000h-7FFFh, page 2 is selected via 7000h.
     ld a,COMMON_BANK
@@ -386,37 +433,41 @@ enable_cart_page2:
 
 show_title:
     call DISSCR
+    if MSX1
+    call msx1_screen2
+    else
     ld a,4
     call CHGMOD
+    endif
     call load_palette
     ld hl,title_z0_patterns
     ld de,0x0000
     ld bc,TITLE_Z0_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,title_z1_patterns
     ld de,0x0800
     ld bc,TITLE_Z1_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,title_z2_patterns
     ld de,0x1000
     ld bc,TITLE_Z2_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,title_z0_colors
     ld de,0x2000
     ld bc,TITLE_Z0_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,title_z1_colors
     ld de,0x2800
     ld bc,TITLE_Z1_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,title_z2_colors
     ld de,0x3000
     ld bc,TITLE_Z2_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,title_names
     ld de,0x1800
     ld bc,768
-    call LDIRVM
+    call VLDIRVM
     call ENASCR
 wait_title_release:
     xor a
@@ -433,8 +484,12 @@ wait_title_press:
 show_area_current:
     call select_stage_gfx
     call DISSCR
+    if MSX1
+    call msx1_screen2
+    else
     ld a,4
     call CHGMOD
+    endif
     call load_palette
     ld hl,GFX_HDR+4
     ld de,0x0000
@@ -483,7 +538,7 @@ load_bank_entry_vram:
     ld c,a
     ld a,(BANK_LEN+1)
     ld b,a
-    call LDIRVM
+    call VLDIRVM
     ret
 
 ; -----------------------------------------------------------------------------
@@ -492,8 +547,12 @@ load_bank_entry_vram:
 ; blocking until intro_t=124; gameplay then begins with the same player position.
 show_prologue:
     call DISSCR
+    if MSX1
+    call msx1_screen2
+    else
     ld a,4
     call CHGMOD
+    endif
     ld b,0
     ld c,7
     call WRTVDP
@@ -506,35 +565,35 @@ show_prologue:
     ld hl,intro_z0_patterns
     ld de,0x0000
     ld bc,INTRO_Z0_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,intro_z1_patterns
     ld de,0x0800
     ld bc,INTRO_Z1_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,intro_z2_patterns
     ld de,0x1000
     ld bc,INTRO_Z2_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,intro_z0_colors
     ld de,0x2000
     ld bc,INTRO_Z0_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,intro_z1_colors
     ld de,0x2800
     ld bc,INTRO_Z1_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,intro_z2_colors
     ld de,0x3000
     ld bc,INTRO_Z2_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,sprite_patterns
     ld de,0x3800
     ld bc,SPRITE_PAT_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,intro_sprite_colors
     ld de,0x1C00
     ld bc,INTRO_SPRITE_COLOR_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,game_sat_template
     ld de,SATBUF
     ld bc,16
@@ -559,8 +618,13 @@ show_prologue:
 intro_loop:
     ; 33 Hz-ish logic: alternate one/two VBlanks on PAL; two on NTSC.
     halt
+    if MSX1
+    ld a,(0x002B)
+    and 0x80
+    else
     ld a,(RG9SAV)
     and 2
+    endif
     jp z,intro_ntsc_wait
     ld a,(INTRO_T)
     and 1
@@ -785,7 +849,7 @@ intro_decomp_done:
     ld hl,STAGE_RAM
     ld de,0x1800
     ld bc,768
-    call LDIRVM
+    call VLDIRVM
     call ENASCR
     ret
 
@@ -851,7 +915,7 @@ intro_commit_visible_flame:
     ld hl,SATBUF
     ld de,0x1E00
     ld bc,16
-    call LDIRVM
+    call VLDIRVM
     ret
 
 intro_mask_occluded_lines:
@@ -893,7 +957,7 @@ imask_g_store:
     ld hl,INTRO_COLORBUF
     ld de,0x1C00
     ld bc,32
-    call LDIRVM
+    call VLDIRVM
     ret
 
 stage_init:
@@ -903,8 +967,12 @@ stage_init:
     ld a,(CURRENT_STAGE)
     cp 1
     jp z,stage_screen4_ready
+    if MSX1
+    call msx1_screen2
+    else
     ld a,4
     call CHGMOD
+    endif
 stage_screen4_ready:
     ld b,0
     ld c,7
@@ -943,16 +1011,16 @@ stage_screen4_ready:
     ld hl,sprite_patterns
     ld de,0x3800
     ld bc,SPRITE_PAT_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,game_escort_sprite_colors
     ld de,0x1C00
     ld bc,GAME_ESCORT_COLOR_BYTES
-    call LDIRVM
+    call VLDIRVM
     ; Enemy bullets use SAT slots 20..27, bright yellow in this pass.
     ld hl,0x1D40
     ld a,10
     ld bc,128
-    call FILVRM
+    call VFILVRM
     call slot_color_invalidate
 
     ; Map current stage data and cache its pointers/directory in RAM.
@@ -1085,8 +1153,13 @@ stage_start_done:
     ld a,2
     ld (SHOT_DIR),a
 
+    if MSX1
+    ld a,(0x002B)
+    and 0x80
+    else
     ld a,(RG9SAV)
     and 2
+    endif
     jp z,stage_ntsc
     ld a,1
     ld (IS_PAL),a
@@ -1126,6 +1199,9 @@ sync_stone_next:
 ; Stage maps are row-banked in ROM; no whole-map decompression is required.
 
 load_palette:
+    if MSX1
+    ret                     ; fixed TMS9918 palette: colours remapped on upload
+    endif
     ld c,16
     ld b,0
     call WRTVDP
@@ -1244,7 +1320,7 @@ check_pause:
     ld hl,(PAUSE_PTR_RAM)
     ld de,0x1800
     ld bc,32
-    call LDIRVM
+    call VLDIRVM
     ret
 hide_pause:
     call hud_draw
@@ -1258,7 +1334,7 @@ stage_clear_wait:
     ld hl,(CLEAR_PTR_RAM)
     ld de,0x1800
     ld bc,32
-    call LDIRVM
+    call VLDIRVM
 clear_release:
     xor a
     call GTTRIG
@@ -1293,37 +1369,41 @@ show_ending_sat:
     ld a,COMMON_BANK
     call select_bank
     call DISSCR
+    if MSX1
+    call msx1_screen2
+    else
     ld a,4
     call CHGMOD
+    endif
     call load_palette
     ld hl,ENDING_Z0_PTR
     ld de,0x0000
     ld bc,ENDING_Z0_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,ENDING_Z1_PTR
     ld de,0x0800
     ld bc,ENDING_Z1_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,ENDING_Z2_PTR
     ld de,0x1000
     ld bc,ENDING_Z2_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,ENDING_C0_PTR
     ld de,0x2000
     ld bc,ENDING_C0_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,ENDING_C1_PTR
     ld de,0x2800
     ld bc,ENDING_C1_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,ENDING_C2_PTR
     ld de,0x3000
     ld bc,ENDING_C2_BYTES
-    call LDIRVM
+    call VLDIRVM
     ld hl,ENDING_NAMES_PTR
     ld de,0x1800
     ld bc,768
-    call LDIRVM
+    call VLDIRVM
     call ENASCR
 ending_release:
     xor a
@@ -1878,7 +1958,7 @@ mld_phase_ready:
     ld a,(DRAW_VRAM+1)
     ld d,a
     ld bc,24
-    call LDIRVM
+    call VLDIRVM
     ret
 
 mid1_fire_popcorn:
@@ -3024,7 +3104,7 @@ load_sentinel_colors:
     ld hl,game_sentinel_sprite_colors
     ld de,0x1C80
     ld bc,GAME_SENTINEL_COLOR_BYTES
-    call LDIRVM
+    call VLDIRVM
     call slot_color_invalidate
     call restore_data_bank
     ret
@@ -5293,7 +5373,7 @@ game_over_wait:
     ld hl,(DATA_HDR+46)
     ld de,0x1800
     ld bc,32
-    call LDIRVM
+    call VLDIRVM
     call ENASCR
 game_over_release:
     xor a
@@ -6423,7 +6503,7 @@ render_commit:
     ld hl,SATBUF
     ld de,0x1E00
     ld bc,128
-    call LDIRVM
+    call VLDIRVM
     ret
 
 set_enemy_slot_color:
@@ -6498,7 +6578,7 @@ enemy_color_fill:
     pop hl
     ld a,c
     ld bc,16
-    call FILVRM
+    call VFILVRM
     ret
 ecf_same:
     pop hl
@@ -6799,7 +6879,7 @@ draw_stage_loop:
     ld a,(DRAW_VRAM+1)
     ld d,a
     ld bc,32
-    call LDIRVM
+    call VLDIRVM
     ld hl,(DRAW_VRAM)
     ld de,32
     add hl,de
@@ -6852,7 +6932,7 @@ hud_lives_units:
     ld hl,HUD_ROW_BUF
     ld de,0x1800
     ld bc,32
-    call LDIRVM
+    call VLDIRVM
     ret
 
 hud_draw_7:
@@ -6994,7 +7074,7 @@ draw_stone_row:
     ld hl,STONE_ROW_BUF
     ld de,0x1AE0
     ld bc,32
-    call LDIRVM
+    call VLDIRVM
     ret
 
 
@@ -7080,7 +7160,470 @@ game_sat_template:
     db 200,0,120,0
     db 216,0,0,0
 
-    engine_end:
+    
+    if MSX1
+; =============================================================================
+; ENGINE_MSX1 adapters (TMS9918/9929, SCREEN 2 = same tables as SCREEN 4)
+; =============================================================================
+msx1_screen2:
+    ld a,2
+    call CHGMOD
+    ld b,0x3C                ; sprite attribute table at 1E00h (as SCREEN 4)
+    ld c,5
+    call WRTVDP
+    ld b,0x07                ; sprite patterns at 3800h
+    ld c,6
+    call WRTVDP
+    call msx1_sprite_reset
+    ret
+
+msx1_sprite_reset:
+    ld hl,SPR_COL1
+    ld de,SPR_COL1+1
+    ld bc,31
+    ld a,15
+    ld (hl),a
+    ldir
+    xor a
+    ld (SAT_ROT1),a
+    ret
+
+; LDIRVM contract: HL = source, DE = VRAM, BC = length.
+msx1_ldirvm:
+VLDIRVM:
+    ld a,d
+    cp 0x1C
+    jp c,m1l_plain
+    cp 0x1E
+    jp c,m1l_sprcol
+    jp nz,m1l_tables
+    ld a,e
+    or a
+    jp z,m1l_sat
+m1l_tables:
+    ld a,d
+    cp 0x20
+    jp c,m1l_plain
+    cp 0x38
+    jp c,m1l_remap
+m1l_plain:
+    jp LDIRVM
+
+; Colour table (2000h-37FFh): remap every byte to the TMS9918 palette.
+m1l_remap:
+    push hl
+    ex de,hl
+    call SETWRT
+    pop hl
+m1l_remap_loop:
+    ld a,(hl)
+    push hl
+    ld l,a
+    ld h,msx1_color_lut>>8
+    ld a,(hl)
+    out (0x98),a
+    pop hl
+    inc hl
+    dec bc
+    ld a,b
+    or c
+    jp nz,m1l_remap_loop
+    ret
+
+; Mode-2 sprite colour table (16 bytes per SAT slot, one colour per line):
+; sprite mode 1 has one colour per sprite -> keep the dominant line colour.
+m1l_sprcol:
+    push bc
+    call m1_slot_from_de
+    pop bc
+    ld (M1_I),a
+    ld a,c
+    rrca
+    rrca
+    rrca
+    rrca
+    and 0x0F
+    ld c,a
+    ld a,b
+    rlca
+    rlca
+    rlca
+    rlca
+    and 0xF0
+    or c
+    ld (M1_N),a              ; slots to convert
+    or a
+    ret z
+m1s_slot:
+    push hl
+    ld hl,M1_HIST
+    ld de,M1_HIST+1
+    ld bc,15
+    xor a
+    ld (hl),a
+    ldir
+    pop hl
+    ld b,16
+m1s_line:
+    ld a,(hl)
+    and 15
+    jp z,m1s_line_next
+    push hl
+    ld e,a
+    ld d,0
+    ld hl,M1_HIST
+    add hl,de
+    ld a,(hl)
+    inc a
+    ld (hl),a
+    pop hl
+m1s_line_next:
+    inc hl
+    djnz m1s_line
+    push hl
+    ld hl,M1_HIST+1
+    ld bc,0x0F00             ; B = 15 colours, C = best count
+    ld e,0                   ; E = best colour
+    ld d,1
+m1s_best:
+    ld a,(hl)
+    cp c
+    jp c,m1s_best_next
+    jp z,m1s_best_next
+    ld c,a
+    ld e,d
+m1s_best_next:
+    inc hl
+    inc d
+    djnz m1s_best
+    ld a,e
+    call m1_store_slot_colour
+    pop hl
+    ld a,(M1_I)
+    inc a
+    ld (M1_I),a
+    ld a,(M1_N)
+    dec a
+    ld (M1_N),a
+    jp nz,m1s_slot
+    ret
+
+; A = game colour index -> SPR_COL1[M1_I] = TMS colour
+m1_store_slot_colour:
+    and 15
+    ld e,a
+    ld d,0
+    push hl
+    ld hl,msx1_nib_map
+    add hl,de
+    ld a,(hl)
+    ld c,a
+    ld a,(M1_I)
+    and 31
+    ld e,a
+    ld hl,SPR_COL1
+    add hl,de
+    ld (hl),c
+    pop hl
+    ret
+
+; DE = 1C00h + slot*16 -> A = slot
+m1_slot_from_de:
+    ld a,d
+    and 1
+    rlca
+    rlca
+    rlca
+    rlca
+    ld c,a
+    ld a,e
+    rrca
+    rrca
+    rrca
+    rrca
+    and 15
+    or c
+    ret
+
+; FILVRM contract: HL = VRAM, BC = length, A = value.
+msx1_filvrm:
+VFILVRM:
+    ld (M1_VAL),a
+    ld a,h
+    cp 0x1C
+    jp c,m1f_plain
+    cp 0x1E
+    jp c,m1f_sprcol
+    cp 0x20
+    jp c,m1f_plain
+    cp 0x38
+    jp nc,m1f_plain
+    push hl
+    ld a,(M1_VAL)
+    ld l,a
+    ld h,msx1_color_lut>>8
+    ld a,(hl)
+    pop hl
+    jp FILVRM
+m1f_plain:
+    ld a,(M1_VAL)
+    jp FILVRM
+m1f_sprcol:
+    push bc
+    ex de,hl
+    call m1_slot_from_de
+    pop bc
+    ld (M1_I),a
+    ld a,c
+    rrca
+    rrca
+    rrca
+    rrca
+    and 0x0F
+    ld c,a
+    ld a,b
+    rlca
+    rlca
+    rlca
+    rlca
+    and 0xF0
+    or c
+    ld (M1_N),a
+    or a
+    ret z
+m1f_loop:
+    ld a,(M1_VAL)
+    call m1_store_slot_colour
+    ld a,(M1_I)
+    inc a
+    ld (M1_I),a
+    ld a,(M1_N)
+    dec a
+    ld (M1_N),a
+    jp nz,m1f_loop
+    ret
+
+; SAT upload (HL = mode-2 SAT image, BC = length): build a sprite-mode-1 SAT.
+; Slots 0..1 (player) keep top priority; every other visible sprite rotates
+; its priority each frame, so the 4-sprites-per-line limit becomes flicker
+; instead of permanently missing sprites.  y=216 ends the source table,
+; y=192..239 is hidden; y=208 terminates the TMS9918 table.
+m1l_sat:
+    ld (M1_SRC),hl
+    ld a,c
+    rrca
+    rrca
+    and 0x3F
+    or a
+    ret z
+    ld b,a
+    ld c,0                   ; effective slot count
+m1t_count:
+    ld a,(hl)
+    cp 216
+    jp z,m1t_counted
+    inc c
+    inc hl
+    inc hl
+    inc hl
+    inc hl
+    djnz m1t_count
+m1t_counted:
+    ld a,c
+    ld (M1_N),a
+    xor a
+    ld (M1_OUT),a
+    ; fixed slots 0 and 1
+    ld a,(M1_N)
+    or a
+    jp z,m1t_finish
+    xor a
+    call m1t_emit_if_visible
+    ld a,(M1_N)
+    cp 2
+    jp c,m1t_finish
+    ld a,1
+    call m1t_emit_if_visible
+    ; K = visible slots >= 2
+    xor a
+    ld (M1_K),a
+    ld a,2
+    ld (M1_I),a
+m1t_k_loop:
+    ld a,(M1_I)
+    ld b,a
+    ld a,(M1_N)
+    cp b
+    jp z,m1t_k_done
+    jp c,m1t_k_done
+    ld a,b
+    call m1t_visible
+    jp nz,m1t_k_next
+    ld a,(M1_K)
+    inc a
+    ld (M1_K),a
+m1t_k_next:
+    ld a,(M1_I)
+    inc a
+    ld (M1_I),a
+    jp m1t_k_loop
+m1t_k_done:
+    ld a,(M1_K)
+    or a
+    jp z,m1t_finish
+    ; R = SAT_ROT1 mod K
+    ld b,a
+    ld a,(SAT_ROT1)
+m1t_mod:
+    cp b
+    jp c,m1t_mod_done
+    sub b
+    jp m1t_mod
+m1t_mod_done:
+    ld (M1_R),a
+    ld a,(SAT_ROT1)
+    inc a
+    ld (SAT_ROT1),a
+    ; pass A: visible ordinals >= R, pass B: ordinals < R
+    ld c,0
+    call m1t_pass
+    ld c,1
+    call m1t_pass
+m1t_finish:
+    ld a,(M1_OUT)
+    add a,a
+    add a,a
+    ld e,a
+    ld d,0
+    ld hl,SAT1BUF
+    add hl,de
+    ld a,208
+    ld (hl),a
+    ld a,(M1_OUT)
+    add a,a
+    add a,a
+    inc a
+    ld c,a
+    ld b,0
+    ld hl,SAT1BUF
+    ld de,0x1E00
+    jp LDIRVM
+
+; C = 0: emit ordinals >= M1_R ; C = 1: emit ordinals < M1_R
+m1t_pass:
+    ld a,2
+    ld (M1_I),a
+    ld b,0                   ; ordinal
+m1t_pass_loop:
+    ld a,(M1_I)
+    ld d,a
+    ld a,(M1_N)
+    cp d
+    ret z
+    ret c
+    ld a,d
+    push bc
+    call m1t_visible
+    pop bc
+    jp nz,m1t_pass_next
+    ld a,(M1_R)
+    ld d,a
+    ld a,b
+    cp d                     ; carry if ordinal < R
+    jp c,m1t_low
+    ld a,c
+    or a
+    jp nz,m1t_ord_next
+    jp m1t_do_emit
+m1t_low:
+    ld a,c
+    or a
+    jp z,m1t_ord_next
+m1t_do_emit:
+    push bc
+    ld a,(M1_I)
+    call m1t_emit
+    pop bc
+m1t_ord_next:
+    inc b
+m1t_pass_next:
+    ld a,(M1_I)
+    inc a
+    ld (M1_I),a
+    jp m1t_pass_loop
+
+; A = slot -> Z if visible (y < 192 or y >= 240); HL = source entry
+m1t_visible:
+    add a,a
+    add a,a
+    ld e,a
+    ld d,0
+    ld hl,(M1_SRC)
+    add hl,de
+    ld a,(hl)
+    cp 192
+    jp c,m1t_vis_yes
+    cp 240
+    jp nc,m1t_vis_yes
+    or a                     ; y >= 192 -> A != 0 -> NZ
+    ret
+m1t_vis_yes:
+    cp a                     ; Z
+    ret
+
+m1t_emit_if_visible:
+    push af
+    call m1t_visible
+    pop bc
+    ret nz
+    ld a,b
+; A = slot -> append y,x,pattern,colour to SAT1BUF
+m1t_emit:
+    ld c,a
+    add a,a
+    add a,a
+    ld e,a
+    ld d,0
+    ld hl,(M1_SRC)
+    add hl,de
+    push hl
+    ld a,(M1_OUT)
+    add a,a
+    add a,a
+    ld e,a
+    ld d,0
+    ld hl,SAT1BUF
+    add hl,de
+    ex de,hl
+    pop hl
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld (de),a
+    inc de
+    ld a,c
+    and 31
+    ld l,a
+    ld h,0
+    ld bc,SPR_COL1
+    add hl,bc
+    ld a,(hl)
+    and 0x0F
+    ld (de),a
+    ld a,(M1_OUT)
+    inc a
+    ld (M1_OUT),a
+    ret
+
+include "../../generated/msx1_tables.inc"
+    endif
+engine_end:
     assert engine_start == ENGINE_ENTRY, "engine entry moved"
     assert engine_end <= 0x8000, "engine bank overflow"
     ds 0x8000-$,0xFF

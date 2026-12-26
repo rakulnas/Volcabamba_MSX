@@ -3,7 +3,7 @@
 from pathlib import Path
 import json, struct
 root=Path(__file__).resolve().parents[1]
-rom=(root/'out/VOLCABAMBA_MSX2_TURBOR_HYBRID_H02.rom').read_bytes()
+rom=(root/'out/VOLCABAMBA_MSX_HYBRID_H03.rom').read_bytes()
 asm=(root/'src/engine/engine.asm').read_text()
 pack=(root/'tools/pack_full_game.py').read_text()
 assert len(rom)==524288

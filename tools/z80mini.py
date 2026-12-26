@@ -78,7 +78,7 @@ def instr(line,syms,pc,passno):
         'inc d':b'\x14','dec d':b'\x15','inc e':b'\x1C','dec e':b'\x1D','inc h':b'\x24','dec h':b'\x25',
         'inc l':b'\x2C','dec l':b'\x2D','nop':b'\x00','halt':b'\x76','cpl':b'\x2F',
         'add hl,bc':b'\x09','add hl,de':b'\x19','add hl,hl':b'\x29','add hl,sp':b'\x39',
-        'srl a':b'\xCB\x3F','rrca':b'\x0F','rlca':b'\x07','ldir':b'\xED\xB0','sbc hl,bc':b'\xED\x42','sbc hl,de':b'\xED\x52',
+        'srl a':b'\xCB\x3F','rrca':b'\x0F','rlca':b'\x07','ldir':b'\xED\xB0','ex de,hl':b'\xEB','sbc hl,bc':b'\xED\x42','sbc hl,de':b'\xED\x52',
         'push bc':b'\xC5','push de':b'\xD5','push hl':b'\xE5','push af':b'\xF5',
         'pop bc':b'\xC1','pop de':b'\xD1','pop hl':b'\xE1','pop af':b'\xF1'
     }

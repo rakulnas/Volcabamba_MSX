@@ -20,7 +20,7 @@ import json, os, shutil, subprocess, sys, tempfile, time
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'out'; VAL = ROOT / 'validation'
-ROM = OUT / 'VOLCABAMBA_MSX2_TURBOR_HYBRID_H02.rom'
+ROM = OUT / 'VOLCABAMBA_MSX_HYBRID_H03.rom'
 
 def syms(name):
     d = {}
@@ -29,7 +29,7 @@ def syms(name):
         d[k] = int(v, 16)
     return d
 
-SZ, SR, SB = syms('engine_z80.sym'), syms('engine_r800.sym'), syms('boot.sym')
+SZ, SR, SM, SB = syms('engine_z80.sym'), syms('engine_r800.sym'), syms('engine_msx1.sym'), syms('boot.sym')
 RAM = {k: SZ[k] for k in ('scroll_col', 'en_base', 'hyb_base', 'mid_active', 'boss_active', 'current_stage')}
 
 def openmsx_cmd():
@@ -147,7 +147,10 @@ def rate_summary(r):
 def t_stage1():
     rz = run('C-BIOS_MSX2', stage1_tcl(SZ, True))
     rr = run('C-BIOS_MSX2', FORCE_R + stage1_tcl(SR, True))
-    for name, r in (('speed_stage1_z80_engine', rz), ('speed_stage1_r800_engine_on_z80', rr)):
+    rm = run('C-BIOS_MSX1', stage1_tcl(SM, True))
+    rp = run('C-BIOS_MSX2+', stage1_tcl(SZ, False))
+    for name, r in (('speed_stage1_z80_engine', rz), ('speed_stage1_r800_engine_on_z80', rr),
+                    ('speed_stage1_msx1_engine', rm), ('speed_stage1_msx2plus', rp)):
         s = rate_summary(r)
         check(name, s['stage1_cleared'] and s['ticks_per_s_avg'] >= 32.5, **s)
     tz, trr = rz['trace.txt'].split(), rr['trace.txt'].split()
@@ -156,13 +159,21 @@ def t_stage1():
         if a != b:
             bad = [hex(ADDRS[i // 2]) for i in range(0, len(a), 2) if a[i:i+2] != b[i:i+2] and ADDRS[i // 2] not in SCRATCH]
             if bad: diff = (n, bad[:8]); break
+    tm = rm['trace.txt'].split()
+    diffm = None
+    for n, (a, b) in enumerate(zip(tz, tm)):
+        if a != b:
+            bad = [hex(ADDRS[i // 2]) for i in range(0, len(a), 2) if a[i:i+2] != b[i:i+2] and ADDRS[i // 2] not in SCRATCH]
+            if bad: diffm = (n, bad[:8]); break
+    check('determinism_z80_vs_msx1_engine', diffm is None and len(tz) == len(tm) and len(tm) > 5000,
+          ticks=len(tm), first_difference=diffm)
     check('determinism_z80_vs_r800_engine', diff is None and len(tz) == len(trr) and len(tz) > 5000,
           ticks=len(tz), first_difference=diff)
 
 if __name__ == '__main__':
     if not ROM.exists(): raise SystemExit('run ./build.sh first')
     t0 = time.time()
-    t_msx1()
+    t_boot('C-BIOS_MSX1', 'boot_msx1_tms9918_engine', expect={'magic': 'VHYB', 'msxver': 0, 'vdp_id': 255, 'engine': 'M', 'page1_kind': 'M'})
     t_boot('C-BIOS_MSX2', 'boot_msx2_z80_engine', expect={'magic': 'VHYB', 'msxver': 1, 'vdp_id': 0, 'engine': 'Z', 'page1_kind': 'Z', 'cfg': 1})
     t_boot('C-BIOS_MSX2+', 'boot_msx2plus_z80_engine', expect={'magic': 'VHYB', 'msxver': 2, 'vdp_id': 2, 'engine': 'Z', 'page1_kind': 'Z'})
     t_boot('C-BIOS_MSX2', 'boot_override_R_engine', pre=FORCE_R, expect={'engine': 'R', 'page1_kind': 'R', 'force': 0x52})

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static validation of VOLCABAMBA_MSX2_TURBOR_HYBRID_H02.rom (run by build.sh).
+"""Static validation of VOLCABAMBA_MSX_HYBRID_H03.rom (run by build.sh).
 
 Checks the ROM produced from SOURCE by this build: bank layout, BOOT header and
 messages, both engine modules (signature/ABI/entry/size), that the shared data
@@ -12,7 +12,7 @@ import hashlib, json, struct, sys
 
 ROOT = Path(__file__).resolve().parents[1]
 GEN = ROOT / 'generated'; OUT = ROOT / 'out'; VAL = ROOT / 'validation'; VAL.mkdir(exist_ok=True)
-rom = Path(sys.argv[1]) if len(sys.argv) > 1 else OUT / 'VOLCABAMBA_MSX2_TURBOR_HYBRID_H02.rom'
+rom = Path(sys.argv[1]) if len(sys.argv) > 1 else OUT / 'VOLCABAMBA_MSX_HYBRID_H03.rom'
 data = rom.read_bytes()
 B = 0x4000
 def bank(n): return data[n * B:(n + 1) * B]
@@ -28,7 +28,8 @@ b0 = bank(0)
 ok(b0[:2] == b'AB', 'bank 0 has the MSX cartridge header')
 init = struct.unpack_from('<H', b0, 2)[0]
 ok(0x4010 <= init < 0x8000 and b0[init - 0x4000] == 0xF3, 'BOOT init address is inside bank 0 and starts with DI')
-ok(b'MSX2 OR HIGHER REQUIRED' in b0, 'BOOT contains the MSX1 notice')
+ok(b'16 KB RAM REQUIRED' in b0 and b'TMS9918 ENGINE' in b0, 'BOOT contains the MSX1 low-RAM notice')
+ok(b'\x3E\x16' in b0, 'BOOT selects ENGINE_MSX1 bank 22')
 ok(b'\x32\x00\x60' in b0, 'BOOT selects the engine bank through 6000h (trampoline)')
 ok(b'\xCD\x80\x01' in b0, 'BOOT calls CHGCPU (0180h) on turboR')
 ok(b'\xCD\x83\x01' in b0, 'BOOT calls GETCPU (0183h) on turboR')
@@ -36,7 +37,7 @@ ok(b'\x3A\x2D\x00' in b0, 'BOOT reads MSXVER (002Dh)')
 
 # ---- engines ---------------------------------------------------------------
 eng = {}
-for n, kind in ((20, b'Z'), (21, b'R')):
+for n, kind in ((20, b'Z'), (21, b'R'), (22, b'M')):
     e = bank(n)
     ok(e[0:2] == b'VE' and e[2:3] == kind and e[3] == 1, f'bank {n}: engine signature VE{kind.decode()} ABI 1')
     size = struct.unpack_from('<H', e, 4)[0]
@@ -44,7 +45,7 @@ for n, kind in ((20, b'Z'), (21, b'R')):
     ok(e[0x10] == 0xF3, f'bank {n}: entry 4010h starts with DI')
     ok(b'\x32\x00\x70' in e, f'bank {n}: engine maps data banks through 7000h')
     ok(b'\x32\x00\x60' not in e, f'bank {n}: engine never switches page 1 (its own bank)')
-    ok(e == (OUT / f'bank{n:02d}_engine_{"z80" if kind == b"Z" else "r800"}.bin').read_bytes(), f'bank {n}: identical to assembler output')
+    ok(e == (OUT / f'bank{n:02d}_engine_{ {b"Z":"z80",b"R":"r800",b"M":"msx1"}[kind] }.bin').read_bytes(), f'bank {n}: identical to assembler output')
     eng[kind.decode()] = {'bank': n, 'bytes': size, 'free': B - size}
 ok(bank(20) != bank(21), 'Z80 and R800 engine modules differ (TURBO conditional code)')
 
@@ -56,7 +57,7 @@ for n in range(1, 7):
         f = GEN / f'bank{g + off:02d}_stage{n}_{name}.bin'
         ok(bank(g + off) == f.read_bytes(), f'bank {g + off} = shared stage {n} {name}')
         if tag: ok(bank(g + off)[:2] == tag, f'bank {g + off} magic {tag.decode()}')
-ok(all(all(x == 0xFF for x in bank(n)) for n in range(22, 32)), 'banks 22..31 free (0xFF)')
+ok(all(all(x == 0xFF for x in bank(n)) for n in range(23, 32)), 'banks 23..31 free (0xFF)')
 
 # ---- Stage-1 data contract (inherited from BASE12 validate_full.py) --------
 manifest = json.loads((GEN / 'full_manifest.json').read_text())
@@ -92,7 +93,7 @@ for marker in ('boot_msx1', 'CHGCPU', 'GETCPU', 'HYB_TRAMP', 'ENGINE_R800_BANK',
 
 sha = hashlib.sha256(data).hexdigest()
 report = {'status': 'PASS', 'rom': rom.name, 'bytes': len(data), 'sha256': sha, 'mapper': 'ASCII16',
-          'layout': {'boot': 0, 'shared_data': '1..19', 'engine_z80': 20, 'engine_r800': 21, 'free': '22..31'},
+          'layout': {'boot': 0, 'shared_data': '1..19', 'engine_z80': 20, 'engine_r800': 21, 'engine_msx1': 22, 'free': '23..31'},
           'engines': eng, 'checks': len(checks), 'check_list': checks,
           'note': 'static/build validation; gameplay is validated by tools/emu/run_emu_tests.py'}
 (VAL / 'HYBRID_VALIDATION.json').write_text(json.dumps(report, indent=2) + '\n')

@@ -11,10 +11,13 @@
 ; bank  2..19  STAGE 1..6 shared data (gfx / dataA / dataB per stage)
 ; bank 20      ENGINE_Z80  : MSX2 / MSX2+ runtime  (assembled with TURBO=0)
 ; bank 21      ENGINE_R800 : turboR runtime        (assembled with TURBO=1)
-; bank 22..31  free (0xFF)
+; bank 22      ENGINE_MSX1 : MSX1 runtime (TMS9918, SCREEN 2, sprite mode 1)
+;              (assembled with TURBO=0 MSX1=1; not present in the turboR-only cartridge)
+; bank 23..31  free (0xFF)
 BOOT_BANK          equ 0
 ENGINE_Z80_BANK    equ 20
 ENGINE_R800_BANK   equ 21
+ENGINE_MSX1_BANK   equ 22
 ASCII16_PAGE1_SEL  equ 0x6000
 ASCII16_PAGE2_SEL  equ 0x7000
 
@@ -28,6 +31,7 @@ ENGINE_SIG0        equ 0x56 ; 'V'
 ENGINE_SIG1        equ 0x45 ; 'E'
 ENGINE_KIND_Z80    equ 0x5A ; 'Z'
 ENGINE_KIND_R800   equ 0x52 ; 'R'
+ENGINE_KIND_MSX1   equ 0x4D ; 'M'
 ENGINE_ABI         equ 1
 ENGINE_ENTRY       equ 0x4010
 
