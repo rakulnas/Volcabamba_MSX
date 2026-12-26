@@ -167,79 +167,6 @@ m16n:   dec a
         jp nz,m16l
         ret
 in_pat: db 0,4,6,2,3,1,9,8,12,4,0,5,10,8,2,0
-star_init:
-        dw 472,152,328,224,544,188,176,400,288,128,504,240,352,176,480,64,288,416,152,288,472
-
-; label_040 / 049 (logic part)
-stage_init:
-        ld hl,0
-        ld (v_map_anim16),hl
-        ld (v_map_anim8),hl
-        ld (v_fx_timer),hl
-        ld (v_scroll_col),hl
-        ld (v_scroll_sub),hl
-        ld (v_anim8),hl
-        ld (v_anim16),hl
-        ld (v_script_tick4),hl
-        ld (v_script_end),hl
-        ld (v_stone_popup),hl
-        ld (v_music_fade),hl
-        ld (v_stage_clear),hl
-        ld (v_boss_mode),hl
-        ld (v_boss_death_t),hl
-        ld (v_boss_pat),hl
-        ld (v_boss_pat_t),hl
-        ld (v_boss_timer),hl
-        ld (v_script_pos),hl
-        ld (v_intro_t),hl
-        ld (v_fall_t),hl
-        ld (v_waterfall1_off),hl
-        ld (v_waterfall2_off),hl
-        ld (v_loop_off),hl
-        ld (v_gate_close_step),hl
-        ld (v_gate_open_step),hl
-        ld (v_npoke),hl
-        ld (v_nstore),hl
-        ld a,0
-        ld (v_se_played),a
-        ld hl,8
-        ld (v_scroll_speed),hl
-        ld hl,176
-        ld (v_intro_mx),hl
-        ld hl,168
-        ld (v_intro_my),hl
-        ld hl,32
-        ld (v_fall_x),hl
-        ld hl,264
-        ld (v_fall_y),hl
-        ld hl,-2000
-        ld (v_fall_vol),hl
-        ld hl,80
-        ld (v_water_y),hl
-        ld hl,en_state
-        ld de,en_state+1
-        ld bc,400-1
-        ld (hl),0
-        ldir
-        ; stage 1 tables
-        ld hl,STAGE1_COLS
-        ld (v_map_cols),hl
-        ld hl,340
-        ld (v_ram_col0),hl
-        ld hl,504
-        ld (v_ram_col1),hl
-        ld a,BANK_MAP
-        ld (v_map_bank),a
-        ld a,BANK_SCRIPT
-        ld (v_script_bank),a
-        ld a,BANK_ATTR
-        call set_bank2
-        ld hl,0x8000
-        ld de,ATTR_TAB
-        ld bc,1024
-        ldir
-        ld a,BANK_DATA
-        jp set_bank2
 
 ; page 2 = cartridge slot (same as page 1)
 enable_cart_page2:
@@ -273,6 +200,7 @@ enable_cart_page2:
         include "enemies.asm"
         include "stage1.asm"
         include "s1_enemies.asm"
+        include "init.asm"
         include "gen/stages.inc"
 code_end:
         IF code_end > 0x8000

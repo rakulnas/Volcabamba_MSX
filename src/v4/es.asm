@@ -28,6 +28,34 @@ es_scan equ 0xEC1C
 ; type-code shadow: ES_TC[phys] = (type & 0xF8) | (type>>8 & 1); 0 when inactive (page aligned, L = index)
 ES_TC   equ 0xD700
 ES_AC   equ 0xD800                ; active shadow (L = index)
+ES_GRP  equ 0xD8C0                ; OR of the 8 type codes of each group (superset)
+
+; HL = &ES_TC[idx] -> recompute its group OR (preserves all but AF)
+grp_recalc:
+        push hl
+        push bc
+        ld a,l
+        and 0xF8
+        ld l,a
+        xor a
+        ld b,8
+grc_l:  or (hl)
+        inc l
+        djnz grc_l
+        ld c,a
+        ld a,l
+        dec a
+        rrca
+        rrca
+        rrca
+        and 0x1F
+        add a,ES_GRP AND 0xFF
+        ld l,a
+        ld h,ES_GRP/256
+        ld (hl),c
+        pop bc
+        pop hl
+        ret
 
 ; HL = &ES_TC[record IX] (DE clobbered)
 tc_addr:
@@ -200,6 +228,7 @@ es_kill:
         push de
         call tc_addr
         ld (hl),0
+        call grp_recalc
         inc h
         ld (hl),0
         pop de
@@ -216,6 +245,18 @@ es_type:
         push af
         call tc_addr
         pop af
+        ld (hl),a
+        ld e,a
+        ld a,l
+        rrca
+        rrca
+        rrca
+        and 0x1F
+        add a,ES_GRP AND 0xFF
+        ld l,a
+        ld h,ES_GRP/256
+        ld a,(hl)
+        or e
         ld (hl),a
         pop de
         pop hl
@@ -568,13 +609,49 @@ esc_found:
 esc_scan:
         ld a,(es_mask)
         ld c,a
-escs_loop:
+escs_grp:
+        ld e,l
+        ld a,l
+        rrca
+        rrca
+        rrca
+        and 0x1F
+        add a,ES_GRP AND 0xFF
+        ld l,a
+        ld h,ES_GRP/256
+        ld a,(hl)
+        ld l,e
+        ld h,ES_TC/256
+        and c
+        jp nz,escs_slots
+        ; nothing of this mask in the group: skip to its end
+        ld a,l
+        and 7
+        neg
+        add a,8
+        cp b
+        jp nc,escs_none
+        ld d,a
+        ld a,b
+        sub d
+        ld b,a
+        ld a,l
+        add a,d
+        ld l,a
+        jp escs_grp
+escs_slots:
         ld a,(hl)
         and c
         jp nz,escs_cand
 escs_next:
         inc l
-        djnz escs_loop
+        dec b
+        jp z,escs_none
+        ld a,l
+        and 7
+        jp z,escs_grp
+        jp escs_slots
+escs_none:
         or 1                    ; NZ: none
         ret
 escs_cand:
@@ -808,6 +885,11 @@ es_clear:
         ld hl,ES_AC
         ld de,ES_AC+1
         ld bc,ES_PHYS-1
+        ld (hl),0
+        ldir
+        ld hl,ES_GRP
+        ld de,ES_GRP+1
+        ld bc,31
         ld (hl),0
         ldir
         ret

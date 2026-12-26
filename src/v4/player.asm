@@ -498,6 +498,31 @@ s113_r3:
         ld a,8
         call add_de_a
 s113_adj:
+        ; add_copy(2000 + o*4 + fr*2 + side, x, y)
+        push hl
+        push de
+        ld a,(s_o)
+        add a,a
+        add a,a
+        ld c,a
+        ld a,(v_anim8)
+        and 1
+        add a,a
+        add a,c
+        ld c,a
+        ld a,(s_side)
+        add a,c
+        ld c,a
+        ld b,0
+        push hl
+        ld hl,2000
+        add hl,bc
+        ld b,h
+        ld c,l
+        pop hl
+        call add_copy
+        pop de
+        pop hl
         ld bc,-64
         add hl,bc
         ld (s_x),hl
@@ -506,6 +531,9 @@ s113_adj:
         ld (s_y),hl
         xor a
         ld (s_blk),a
+        jp s113_hit
+; tile probes (evaluated lazily: only their OR is used, at label_114)
+s113_probes:
         ld a,(s_o)
         or a
         jp nz,s113_t1
@@ -518,7 +546,7 @@ s113_adj:
         ld bc,16
         ld de,32
         call s113_probe
-        jp s113_hit
+        ret
 s113_t1:
         cp 1
         jp nz,s113_t2
@@ -531,7 +559,7 @@ s113_t1:
         ld bc,-16
         ld de,32
         call s113_probe
-        jp s113_hit
+        ret
 s113_t2:
         cp 2
         jp nz,s113_t3
@@ -553,7 +581,7 @@ s113_t2:
         ld bc,32
         ld de,24
         call s113_probe
-        jp s113_hit
+        ret
 s113_t3:
         ld bc,32
         ld de,32
@@ -564,6 +592,7 @@ s113_t3:
         ld bc,-16
         ld de,-16
         call s113_probe
+        ret
 s113_hit:
         ; e = es_check(n, 32 + 8)
         ld de,40
@@ -634,6 +663,7 @@ s113_dmg:
 s113_alive:
         jp s113_kill
 s113_l114:
+        call s113_probes
         ld a,(s_blk)
         or a
         ret z
@@ -641,6 +671,9 @@ s113_l114:
 
 ; probe tile at (s_x + BC, s_y + DE) ; s_blk |= blocked
 s113_probe:
+        ld a,(s_blk)
+        or a
+        ret nz
         ld hl,(s_y)
         add hl,de
         ex de,hl

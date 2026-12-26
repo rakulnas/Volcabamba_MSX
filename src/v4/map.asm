@@ -25,51 +25,70 @@ set_bank2:
         ret
 
 ; map_id(col = HL, row = DE) -> HL ; preserves BC, IX
+PCOLBIT equ 0xDF00              ; 1 bit per absolute column: PSTORE has entries there
 map_id:
-        ld (mp_col),hl
-        ld (mp_row),de
-        bit 7,h
-        jp nz,mid_zero
         ld a,d
         or a
         jp nz,mid_zero
         ld a,e
         cp 22
         jp nc,mid_zero
+        ld (mp_row),de
+        ld (mp_col),hl
+        ex de,hl                ; DE = col
+        ld hl,(v_map_cols)
+        scf
+        sbc hl,de               ; cols-1-col : borrow if col >= cols (unsigned; negatives too)
+        jp c,mid_zero
+        ; column has applied pokes?
+        ld a,e
+        and 7
         push de
-        ld de,(v_map_cols)
-        call scmp
+        ld e,a
+        ld d,0
+        ld hl,mid_bits
+        add hl,de
         pop de
-        jp nc,mid_zero
-        ; RAM column range: applied pokes (newest first)
+        ld a,(hl)               ; bit mask
+        push af
+        ld l,e
+        ld h,d
+        srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
         push de
-        ld de,(v_ram_col0)
-        call scmp
+        ld de,PCOLBIT
+        add hl,de
         pop de
-        jp c,mid_rom
-        push de
-        ld de,(v_ram_col1)
-        call scmp
-        pop de
-        jp nc,mid_rom
+        pop af
+        and (hl)
+        jp z,mid_rom
         call pstore_find
         ret nc                  ; found -> HL
+        ld de,(mp_col)
 mid_rom:
         push bc
-        ; offset = (col*22 + row) * 2
-        ld hl,(mp_col)
-        add hl,hl               ; *2
+        ; offset = (col*22 + row) * 2 = col*44 + row*2
+        ex de,hl                ; HL = col
+        add hl,hl
+        add hl,hl               ; *4
         ld b,h
         ld c,l
-        add hl,hl               ; *4
         add hl,hl               ; *8
-        add hl,hl               ; *16
-        add hl,bc               ; *18
-        add hl,bc               ; *20
-        add hl,bc               ; *22
-        ld de,(mp_row)
+        ld d,h
+        ld e,l
+        add hl,hl
+        add hl,hl               ; *32
+        add hl,de               ; *40
+        add hl,bc               ; *44
+        ld a,(mp_row)
+        add a,a
+        ld e,a
+        ld d,0
         add hl,de
-        add hl,hl               ; *2 bytes  (max 856*44 < 64K)
         ld a,h
         rlca
         rlca
@@ -77,7 +96,7 @@ mid_rom:
         ld b,a
         ld a,(v_map_bank)
         add a,b
-        call set_bank2
+        ld (0x7000),a
         ld a,h
         and 0x3F
         or 0x80
@@ -87,12 +106,13 @@ mid_rom:
         ld h,(hl)
         ld l,a
         ld a,(v_data_bank)
-        call set_bank2
+        ld (0x7000),a
         pop bc
         ret
 mid_zero:
         ld hl,0
         ret
+mid_bits: db 1,2,4,8,16,32,64,128
 
 ; search PSTORE for (mp_col, mp_row) newest first -> carry clear + HL = id if found
 pstore_find:
@@ -161,7 +181,7 @@ attr_at:
 ; (c, r) -> attr is memoised with a tag that changes every tick / scroll column.
 VA_TAG  equ 0xD900              ; 22*32 tags
 VA_VAL  equ 0xDC00              ; 22*32 attrs
-v_va_tag equ 0xEC98
+va_col  equ 0xEC98
 view_attr:
         push bc
         push de
@@ -198,37 +218,49 @@ va_rhi0:
         jp c,va_rok
         ld e,21
 va_rok:
-        ; index = r*32 + c
-        push hl
+        ; absolute column; cache index = r*32 + (col & 31), tag = (col >> 5) + 1
+        ld bc,(v_scroll_col)
+        add hl,bc
+        ld (va_col),hl
+        ld a,l
+        and 31
+        ld c,a
         ld a,e
         rrca
         rrca
         rrca
         ld b,a
         and 0xE0
-        or l
+        or c
         ld c,a
         ld a,b
         and 0x1F
-        ld b,a                  ; BC = r*32 + c
+        ld b,a                  ; BC = index
+        ; tag
+        ld a,l
+        srl h
+        rra
+        srl h
+        rra
+        srl h
+        rra
+        srl h
+        rra
+        srl h
+        rra
+        inc a
         ld hl,VA_TAG
         add hl,bc
-        ld a,(v_va_tag)
         cp (hl)
         jp nz,va_miss
         ld hl,VA_VAL
         add hl,bc
         ld a,(hl)
-        pop hl
         ret
 va_miss:
         ld (hl),a
-        pop hl
         push bc
-        push de
-        ld de,(v_scroll_col)
-        add hl,de
-        pop de
+        ld hl,(va_col)
         call attr_at
         pop bc
         ld hl,VA_VAL
@@ -236,19 +268,34 @@ va_miss:
         ld (hl),a
         ret
 
-; new cache generation: call at tick start (after scroll) -- tag 1..255, wrap clears
-va_newtick:
-        ld a,(v_va_tag)
-        inc a
-        jp nz,va_nt
+; invalidate cache cell of (mp_col, mp_row)
+va_inval:
+        ld a,(mp_col)
+        and 31
+        ld c,a
+        ld a,(mp_row)
+        rrca
+        rrca
+        rrca
+        ld b,a
+        and 0xE0
+        or c
+        ld c,a
+        ld a,b
+        and 0x1F
+        ld b,a
+        ld hl,VA_TAG
+        add hl,bc
+        ld (hl),0
+        ret
+
+; clear the whole cache (stage start)
+va_clear:
         ld hl,VA_TAG
         ld de,VA_TAG+1
         ld bc,22*32-1
         ld (hl),0
         ldir
-        ld a,1
-va_nt:
-        ld (v_va_tag),a
         ret
 
 ; poke(col = HL, row = DE, id = BC)   (FIX23: last write wins inside the tick)
@@ -365,15 +412,14 @@ ap_loop:
         call scmp
         jp nc,ap_next
         call pstore_put
+        call va_inval
 ap_next:
         pop hl
         ld de,5
         add hl,de
         pop bc
         djnz ap_loop
-        xor a
-        ld (v_npoke),a
-        ret
+        ret                     ; queue kept for the renderer; cleared at the next game_tick
 
 ; store (mp_col, mp_row) = mp_id, replacing an existing entry
 pstore_put:
@@ -409,6 +455,26 @@ pp_snext:
         inc hl
         djnz pp_search
 pp_append:
+        ld hl,(mp_col)
+        ld a,l
+        and 7
+        ld e,a
+        ld d,0
+        srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
+        ld bc,PCOLBIT
+        add hl,bc
+        push hl
+        ld hl,mid_bits
+        add hl,de
+        ld a,(hl)
+        pop hl
+        or (hl)
+        ld (hl),a
         ld hl,(v_nstore)
         ld a,l
         cp PSTORE_MAX

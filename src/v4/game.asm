@@ -4,8 +4,11 @@
 ; =============================================================================
 
 game_tick:
+        xor a
+        ld (v_npoke),a
+        ld (v_ncopy),a
+        ld (v_hull_req),a
         call scroll_tick
-        call va_newtick
 gtp_0:
         call stars082
 gtp_1:
@@ -27,6 +30,7 @@ gtp_4:
 gtp_5:
         call bullets358
 gtp_6:
+        call timeover081
         call hud093
 gtp_7:
         call es_draw
@@ -357,4 +361,64 @@ add_score:
         ld de,0
         adc hl,de
         ld (v_score+2),hl
+        ret
+
+; add_copy(gfx = BC, x = HL, y = DE)  (render list, max 16)
+add_copy:
+        ld a,(v_ncopy)
+        cp 16
+        ret nc
+        push hl
+        push de
+        ld l,a
+        inc a
+        ld (v_ncopy),a
+        ld h,0
+        ld d,h
+        ld e,l
+        add hl,hl
+        add hl,de
+        add hl,hl               ; *6
+        ld de,v_copyl
+        add hl,de
+        ld (hl),c
+        inc hl
+        ld (hl),b
+        inc hl
+        pop de
+        ex (sp),hl              ; HL = x, stack = ptr
+        ex de,hl                ; DE = x, HL = y
+        ex (sp),hl              ; HL = ptr, stack = y
+        ld (hl),e
+        inc hl
+        ld (hl),d
+        inc hl
+        pop de
+        ld (hl),e
+        inc hl
+        ld (hl),d
+        ret
+
+; label_081: timeover_vis = boss_mode >= 2 && boss_death_t < 64 && (boss_death_t % 16) < 10 && boss_timer <= 0
+timeover081:
+        xor a
+        ld (v_timeover_vis),a
+        ld hl,(v_boss_mode)
+        ld de,2
+        call scmp
+        ret c
+        ld hl,(v_boss_death_t)
+        ld de,64
+        call scmp
+        ret nc
+        ld a,l
+        and 15
+        cp 10
+        ret nc
+        ld hl,(v_boss_timer)
+        ld de,1
+        call scmp
+        ret nc
+        ld a,1
+        ld (v_timeover_vis),a
         ret

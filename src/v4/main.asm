@@ -1,0 +1,1352 @@
+; =============================================================================
+; VOLCABAMBA MSX v4 - main bank (page 1): boot, SCREEN 4 video, renderer,
+; input and the 33.3 Hz main loop. The PC logic lives in BANK_LOGIC and is
+; reached through a RAM trampoline (page 1 switch).
+; =============================================================================
+        include "ram.inc"
+        include "banks.inc"
+
+; ---- BIOS
+CHGMOD  equ 0x005F
+WRTVDP  equ 0x0047
+ENASLT  equ 0x0024
+RSLREG  equ 0x0138
+EXPTBL  equ 0xFCC1
+JIFFY   equ 0xFC9E
+NEWKEY  equ 0xFBE5
+RG1SAV  equ 0xF3E0
+RG9SAV  equ 0xFFE8
+FORCLR  equ 0xF3E9
+BAKCLR  equ 0xF3EA
+BDRCLR  equ 0xF3EB
+
+; ---- VRAM (SCREEN 4)
+VR_PGEN equ 0x0000
+VR_NAME equ 0x1800
+VR_SCOL equ 0x1C00
+VR_SAT  equ 0x1E00
+VR_COL  equ 0x2000
+VR_SPAT equ 0x3800
+
+; ---- ES record (must match es.asm)
+ES_X    equ 0
+ES_Y    equ 4
+ES_CHR  equ 20
+ES_ACT  equ 27
+ES_AC   equ 0xD800
+POKEQ   equ 0xE500
+PSTORE  equ 0xE800
+v_nstore equ 0xEC42
+v_npoke equ 0xEC40
+v_data_bank equ 0xEC9C
+
+; ---- main-bank RAM
+TRAMP   equ 0xF0C0              ; trampoline code (copied)
+r_col   equ 0xECA0              ; scroll column drawn
+r_frame equ 0xECA2
+r_hand  equ 0xECA3
+r_nspr  equ 0xECA4
+r_jiffy equ 0xECA5
+r_seq   equ 0xECA7
+r_tmp   equ 0xECA8
+r_x     equ 0xECAA
+r_y     equ 0xECAC
+r_cnt   equ 0xECAE
+r_hud_sc equ 0xECB0             ; 4 bytes last drawn score
+r_hud_hi equ 0xECB4
+r_hud_lv equ 0xECB8
+r_digits equ 0xECBA             ; 8 bytes
+r_stone  equ 0xECC2             ; 30 bytes
+r_pal    equ 0xECE0
+r_prev   equ 0xECE1
+r_ent    equ 0xECE2
+r_nent   equ 0xECE4
+r_pcol   equ 0xECE6             ; scratch column
+r_prow   equ 0xECE8
+r_skip   equ 0xECEA
+CELL_SLOT equ 0xED00            ; 384 bytes: cell -> slot+1
+SLOT_CELL equ 0xEE80            ; 64 words
+SLOT_USED equ 0xEF00            ; 64 bytes
+SPL     equ 0xEF40              ; 32 x 8 (cell w, cc b, x w, y b, slot b, -) -> EF40..F03F
+SATBUF  equ 0xC300              ; 32*4 + 1
+CSHADOW equ 0xC390              ; 32 x (cell w, flags b)
+
+MAXSPR  equ 32
+
+        org 0x4000
+        db "AB"
+        dw boot
+        ds 12,0
+
+; =============================================================================
+boot:
+        di
+        ld sp,0xF380
+        call enable_cart_page2
+        ld a,BANK_DATA
+        ld (0x7000),a
+        ; clear work RAM C000-EFDF
+        ld hl,0xC000
+        ld de,0xC001
+        ld bc,0x2FDF
+        ld (hl),0
+        ldir
+        ld a,BANK_DATA
+        ld (v_data_bank),a
+        ; trampoline to RAM
+        ld hl,tramp_src
+        ld de,TRAMP
+        ld bc,tramp_end-tramp_src
+        ldir
+        ld a,(RG9SAV)
+        and 2
+        ld (r_pal),a
+        ld hl,39600
+        ld (v_hiscore),hl
+        call video_init
+        ld a,(0x002D)           ; MSXVER: 3 = turboR
+        cp 3
+        jp c,no_r800
+        ld a,0x82
+        call 0x0180             ; CHGCPU: R800 DRAM
+no_r800:
+        ei
+game_start:
+        ld hl,0x4003            ; new_game
+        call logic_call
+        call stage_video
+        ld hl,(JIFFY)
+        ld (r_jiffy),hl
+        xor a
+        ld (r_seq),a
+main_loop:
+        call read_input
+        ld hl,0x4000            ; game_tick
+        call logic_call
+        call r_pokes            ; pokes are per tick: never skipped
+        ; frame skip: if this tick is already late and the previous one was drawn, skip drawing
+        ld a,(r_skip)
+        or a
+        jp nz,ml_draw
+        call late_check
+        jp nc,ml_draw
+        ld a,1
+        ld (r_skip),a
+        jp ml_paced
+ml_draw:
+        xor a
+        ld (r_skip),a
+        call render
+ml_paced:
+        call pace
+        ; stage clear -> restart stage 1 (only stage 1 in this build)
+        ld hl,(v_stage_clear)
+        ld a,h
+        or l
+        jp nz,game_over
+        ld hl,(v_pl_state)
+        ld de,1070
+        or a
+        sbc hl,de
+        jp c,main_loop
+        ld hl,(v_lives)
+        dec hl
+        bit 7,h
+        jp z,main_loop
+game_over:
+        ld b,90
+go_wait:
+        halt
+        djnz go_wait
+        jp game_start
+
+; logic_call: HL = entry in the logic bank
+logic_call:
+        ld (TRAMP+tr_call-tramp_src+1),hl
+        jp TRAMP
+
+tramp_src:
+        ld a,BANK_LOGIC
+        ld (0x6000),a
+tr_call:
+        call 0x4000
+        ld a,BANK_MAIN
+        ld (0x6000),a
+        ld a,(v_data_bank)
+        ld (0x7000),a
+        ret
+tramp_end:
+
+; =============================================================================
+; pacing: 33.3 Hz. NTSC 60 Hz: 2,2,2,2,1 interrupts (5 ticks / 9 frames).
+; PAL 50 Hz: 2,1 (2 ticks / 3 frames). Late ticks are not caught up.
+pace:
+        ld a,(r_pal)
+        or a
+        jp nz,pace_pal
+        ld a,(r_seq)
+        inc a
+        cp 5
+        jp c,pace_n1
+        xor a
+pace_n1:
+        ld (r_seq),a
+        cp 4
+        ld c,2
+        jp nz,pace_wait
+        ld c,1
+        jp pace_wait
+pace_pal:
+        ld a,(r_seq)
+        xor 1
+        ld (r_seq),a
+        ld c,2
+        jp z,pace_wait
+        ld c,1
+pace_wait:
+        ld hl,(r_jiffy)
+        ld b,0
+        add hl,bc
+        ld (r_jiffy),hl
+pw_loop:
+        ld de,(JIFFY)
+        push hl
+        or a
+        sbc hl,de               ; target - now
+        pop hl
+        ret m                   ; already late (signed)
+        ret z
+        halt
+        jp pw_loop
+
+; late_check: carry if the next tick's deadline has already passed
+late_check:
+        ld hl,(r_jiffy)
+        ld de,(JIFFY)
+        or a
+        sbc hl,de               ; deadline(previous) - now
+        ret p                   ; now <= last deadline: not late (NC)
+        scf
+        ret
+
+; =============================================================================
+; input -> v_stick (1 left, 2 up, 4 right, 8 down, 16 fire) / v_dirbtn
+read_input:
+        ld c,0
+        ; keyboard row 8: bit7 right, 6 down, 5 up, 4 left, 0 space
+        ld a,(NEWKEY+8)
+        cpl
+        ld b,a
+        bit 4,b
+        jp z,ri_1
+        set 0,c
+ri_1:   bit 5,b
+        jp z,ri_2
+        set 1,c
+ri_2:   bit 7,b
+        jp z,ri_3
+        set 2,c
+ri_3:   bit 6,b
+        jp z,ri_4
+        set 3,c
+ri_4:   bit 0,b
+        jp z,ri_5
+        set 4,c
+ri_5:   ; row 5 bit 7 = Z (fire), bit 5 = X (direction)
+        ld a,(NEWKEY+5)
+        cpl
+        ld b,a
+        bit 7,b
+        jp z,ri_6
+        set 4,c
+ri_6:   ld e,0
+        bit 5,b
+        jp z,ri_7
+        inc e
+ri_7:   ; joystick port 1 (PSG R14, R15 bit 6 = 0)
+        di
+        ld a,15
+        out (0xA0),a
+        in a,(0xA2)
+        and 0xBF
+        out (0xA1),a
+        ld a,14
+        out (0xA0),a
+        in a,(0xA2)
+        ei
+        cpl
+        ld b,a
+        bit 2,b
+        jp z,rj_1
+        set 0,c
+rj_1:   bit 0,b
+        jp z,rj_2
+        set 1,c
+rj_2:   bit 3,b
+        jp z,rj_3
+        set 2,c
+rj_3:   bit 1,b
+        jp z,rj_4
+        set 3,c
+rj_4:   bit 4,b
+        jp z,rj_5
+        set 4,c
+rj_5:   bit 5,b
+        jp z,rj_6
+        ld e,1
+rj_6:   ld l,c
+        ld h,0
+        ld (v_stick),hl
+        ld l,e
+        ld (v_dirbtn),hl
+        ret
+
+; =============================================================================
+; VDP helpers
+; HL = VRAM address -> write mode (interrupts briefly disabled)
+vwr:
+        di
+        ld a,l
+        out (0x99),a
+        ld a,h
+        and 0x3F
+        or 0x40
+        out (0x99),a
+        ei
+        ret
+
+; copy BC bytes from (DE) to VRAM HL
+vcopy:
+        call vwr
+        ex de,hl
+vc_l:   ld a,(hl)
+        out (0x98),a
+        inc hl
+        dec bc
+        ld a,b
+        or c
+        jp nz,vc_l
+        ret
+
+; fill BC bytes of VRAM HL with A
+vfill:
+        push af
+        call vwr
+        pop de
+vf_l:   ld a,d
+        out (0x98),a
+        dec bc
+        ld a,b
+        or c
+        jp nz,vf_l
+        ret
+
+; write VDP register C = B
+vreg:
+        di
+        ld a,b
+        out (0x99),a
+        ld a,c
+        or 0x80
+        out (0x99),a
+        ei
+        ret
+
+; =============================================================================
+video_init:
+        xor a
+        ld (BDRCLR),a
+        ld (BAKCLR),a
+        ld a,15
+        ld (FORCLR),a
+        ld a,4
+        call CHGMOD
+        di
+        ; 16x16 sprites, no magnification
+        ld a,(RG1SAV)
+        or 2
+        and 0xFE
+        ld b,a
+        ld c,1
+        call WRTVDP
+        ; backdrop 0
+        ld b,0
+        ld c,7
+        call vreg
+        ; palette (MSX colours of the original)
+        ld b,0
+        ld c,16
+        call vreg
+        ld hl,palette
+        ld b,32
+pal_l:  ld a,(hl)
+        out (0x9A),a
+        inc hl
+        djnz pal_l
+        ret
+
+; MSX1-like palette used by the PC original (3-bit RGB): 0RRR0BBB, 00000GGG
+palette:
+        db 0x00,0, 0x00,0, 0x00,5, 0x33,6, 0x05,0, 0x36,3, 0x40,0, 0x27,6
+        db 0x60,1, 0x63,3, 0x60,6, 0x73,7, 0x11,4, 0x54,2, 0x55,5, 0x77,7
+
+; stage video: tiles, names, HUD, sprites off
+stage_video:
+        di
+        ; blank display while loading (R1 bit 6 = 0)
+        ld a,(RG1SAV)
+        and 0xBF
+        or 2
+        ld b,a
+        ld c,1
+        call vreg
+        ld a,BANK_VID
+        ld (0x7000),a
+        ld hl,VR_PGEN
+        ld de,vid_z0p
+        ld bc,S1_Z0_N*8
+        call vcopy
+        ld hl,VR_PGEN+0x800
+        ld de,vid_z1p
+        ld bc,S1_Z1_N*8
+        call vcopy
+        ld hl,VR_PGEN+0x1000
+        ld de,vid_z2p
+        ld bc,S1_Z2_N*8
+        call vcopy
+        ld hl,VR_COL
+        ld de,vid_z0c
+        ld bc,S1_Z0_N*8
+        call vcopy
+        ld hl,VR_COL+0x800
+        ld de,vid_z1c
+        ld bc,S1_Z1_N*8
+        call vcopy
+        ld hl,VR_COL+0x1000
+        ld de,vid_z2c
+        ld bc,S1_Z2_N*8
+        call vcopy
+        ld a,(v_data_bank)
+        ld (0x7000),a
+        ; names: clear, HUD template, stones row
+        ld hl,VR_NAME
+        ld bc,768
+        xor a
+        call vfill
+        ld hl,VR_NAME
+        ld de,hud_template_names
+        ld bc,30
+        call vcopy
+        ld hl,VR_NAME+23*32+1
+        call vwr
+        ld b,30
+        ld a,(stone_names)
+st_l:   out (0x98),a
+        djnz st_l
+        ; sprites: terminator, cache reset
+        ld hl,VR_SAT
+        ld a,216
+        ld bc,1
+        call vfill
+        ld hl,CELL_SLOT
+        ld de,CELL_SLOT+1
+        ld bc,0x2FF
+        ld (hl),0
+        ldir
+        ld hl,CSHADOW
+        ld de,CSHADOW+1
+        ld bc,95
+        ld (hl),0xFF
+        ldir
+        ld a,1
+        ld (r_frame),a
+        ld hl,0xFFFF
+        ld (r_col),hl
+        ld (r_hud_sc),hl
+        ld (r_hud_sc+2),hl
+        ld (r_hud_hi),hl
+        ld (r_hud_hi+2),hl
+        ld (r_hud_lv),hl
+        ld hl,r_stone
+        ld de,r_stone+1
+        ld bc,29
+        ld (hl),0xFF
+        ldir
+        ; display on
+        ld a,(RG1SAV)
+        or 0x42
+        and 0xFE
+        ld b,a
+        ld c,1
+        call vreg
+        ei
+        ret
+
+; =============================================================================
+render:
+        call r_names
+        call r_hud
+        jp r_sprites
+
+; ---- full playfield when the scroll column changes
+r_names:
+        ld hl,(v_scroll_col)
+        ld de,(r_col)
+        or a
+        sbc hl,de
+        ret z
+        ld hl,(v_scroll_col)
+        ld (r_col),hl
+        ld a,BANK_NAMES
+        ld (0x7000),a
+        ld de,0x8000
+        add hl,de               ; row 0 source
+        ex de,hl
+        ld hl,VR_NAME+32
+        ld b,22
+rn_row:
+        push bc
+        push de
+        push hl
+        call vwr
+        ex de,hl
+        ld bc,0x2098            ; 32 bytes to port 98h
+        otir
+        pop hl
+        ld de,32
+        add hl,de
+        pop de
+        ex de,hl
+        ld bc,STAGE1_COLS
+        add hl,bc
+        ex de,hl
+        pop bc
+        djnz rn_row
+        ; overlay applied pokes (PSTORE) inside the view
+        ld a,(v_nstore)
+        or a
+        jp z,rn_done
+        ld b,a
+        ld hl,PSTORE
+rn_ps:
+        push bc
+        push hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ld a,(hl)
+        inc hl
+        ld c,(hl)
+        inc hl
+        ld b,(hl)               ; BC = id, A = row, DE = col
+        call put_cell
+        pop hl
+        ld de,5
+        add hl,de
+        pop bc
+        djnz rn_ps
+rn_done:
+        ld a,(v_data_bank)
+        ld (0x7000),a
+        ret
+
+; put_cell: DE = col, A = row, BC = id ; draws if the column is visible (names bank mapped)
+put_cell:
+        ld (r_prow),a
+        ld hl,(r_col)
+        ex de,hl                ; HL = col, DE = scroll col
+        or a
+        sbc hl,de               ; c = col - scroll
+        ret c
+        ld a,h
+        or a
+        ret nz
+        ld a,l
+        cp 32
+        ret nc
+        ld (r_pcol),a
+        ; zone = (row + 1) >> 3 ; name = zlut[zone*1024 + id]
+        ld a,(r_prow)
+        inc a
+        rrca
+        rrca
+        rrca
+        and 3
+        add a,a
+        add a,a
+        add a,0x80+(STAGE1_COLS*22)/256+1   ; zlut placed at next 256-boundary after names
+        ld h,a
+        ld l,0
+        add hl,bc
+        ld a,(hl)
+        push af
+        ; VRAM = name + (row+1)*32 + c
+        ld a,(r_prow)
+        inc a
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld a,(r_pcol)
+        or l
+        ld l,a
+        ld de,VR_NAME
+        add hl,de
+        call vwr
+        pop af
+        out (0x98),a
+        ret
+
+; ---- this tick's pokes (queue)
+r_pokes:
+        ld a,(v_npoke)
+        or a
+        ret z
+        ld b,a
+        ld a,BANK_NAMES
+        ld (0x7000),a
+        ld hl,POKEQ
+rp_l:
+        push bc
+        push hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ld a,(hl)
+        inc hl
+        ld c,(hl)
+        inc hl
+        ld b,(hl)
+        call put_cell
+        pop hl
+        ld de,5
+        add hl,de
+        pop bc
+        djnz rp_l
+        ld a,(v_data_bank)
+        ld (0x7000),a
+        ret
+
+; ---- HUD: hiscore (col 3, 7 digits), score (col 19, 7), lives-1 (col 30, 2), stones row 23
+r_hud:
+        ld hl,v_score
+        ld de,r_hud_sc
+        ld bc,VR_NAME+19
+        call hud_num7
+        ld hl,v_hiscore
+        ld de,r_hud_hi
+        ld bc,VR_NAME+3
+        call hud_num7
+        ; lives - 1 clamped 0..99
+        ld hl,(v_lives)
+        dec hl
+        bit 7,h
+        jp z,rh_l1
+        ld hl,0
+rh_l1:  ld de,99
+        push hl
+        or a
+        sbc hl,de
+        pop hl
+        jp c,rh_l2
+        ld hl,99
+rh_l2:  ld de,(r_hud_lv)
+        push hl
+        or a
+        sbc hl,de
+        pop hl
+        jp z,rh_st
+        ld (r_hud_lv),hl
+        ld a,l
+        ld b,0
+rh_div: sub 10
+        jp c,rh_dd
+        inc b
+        jp rh_div
+rh_dd:  add a,10
+        push af
+        ld a,b
+        push af
+        ld hl,VR_NAME+30
+        call vwr
+        pop af
+        call digit_out
+        pop af
+        call digit_out
+rh_st:  ; stones
+        ld b,30
+        ld hl,v_stone_got
+        ld de,r_stone
+        ld c,1
+rh_sl:  ld a,(de)
+        cp (hl)
+        jp z,rh_sn
+        ld a,(hl)
+        ld (de),a
+        push bc
+        push de
+        push hl
+        or a
+        ld a,(stone_names)
+        jp z,rh_s0
+        ld a,(stone_names+1)
+rh_s0:  push af
+        ld a,c
+        ld l,a
+        ld h,0
+        ld de,VR_NAME+23*32
+        add hl,de
+        call vwr
+        pop af
+        out (0x98),a
+        pop hl
+        pop de
+        pop bc
+rh_sn:  inc hl
+        inc de
+        inc c
+        djnz rh_sl
+        ret
+
+digit_out:
+        push hl
+        ld e,a
+        ld d,0
+        ld hl,hud_digit_names
+        add hl,de
+        ld a,(hl)
+        out (0x98),a
+        pop hl
+        ret
+
+; HL = s32 value, DE = shadow (4 bytes), BC = VRAM ; 7 digits clamped to 9999999
+hud_num7:
+        push bc
+        push de
+        push hl
+        ld b,4
+hn_cmp: ld a,(de)
+        cp (hl)
+        jp nz,hn_draw
+        inc hl
+        inc de
+        djnz hn_cmp
+        pop hl
+        pop de
+        pop bc
+        ret
+hn_draw:
+        pop hl
+        pop de
+        push hl
+        ld bc,4
+        ldir
+        pop hl
+        ; value -> m32 scratch r_digits via repeated subtraction
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ld c,(hl)
+        inc hl
+        ld b,(hl)               ; BCDE = value
+        bit 7,b
+        jp z,hn_pos
+        ld bc,0
+        ld de,0
+hn_pos:
+        ld hl,pow10
+        ld ix,r_digits
+        ld a,7
+hn_dig:
+        push af
+        xor a                   ; digit
+hn_sub:
+        ; BCDE -= (HL) if >= ; 32-bit
+        push af
+        ld a,e
+        sub (hl)
+        inc hl
+        ld (r_tmp),a
+        ld a,d
+        sbc a,(hl)
+        inc hl
+        ld (r_tmp+1),a
+        ld a,c
+        sbc a,(hl)
+        inc hl
+        ld (r_x),a
+        ld a,b
+        sbc a,(hl)
+        dec hl
+        dec hl
+        dec hl
+        jp c,hn_lt
+        ld b,a
+        ld a,(r_x)
+        ld c,a
+        ld a,(r_tmp+1)
+        ld d,a
+        ld a,(r_tmp)
+        ld e,a
+        pop af
+        inc a
+        cp 9
+        jp c,hn_sub
+        ; digit 9 reached: clamp (value >= 10^7 shows 9999999)
+        ld (ix+0),a
+        inc ix
+        inc hl
+        inc hl
+        inc hl
+        inc hl
+        pop af
+        dec a
+        jp nz,hn_dig
+        jp hn_out
+hn_lt:
+        pop af
+        ld (ix+0),a
+        inc ix
+        inc hl
+        inc hl
+        inc hl
+        inc hl
+        pop af
+        dec a
+        jp nz,hn_dig
+hn_out:
+        pop hl                  ; VRAM
+        call vwr
+        ld hl,r_digits
+        ld b,7
+hn_o:   ld a,(hl)
+        call digit_out
+        inc hl
+        djnz hn_o
+        ret
+pow10:  dw 16960,15,34464,1,10000,0,1000,0,100,0,10,0,1,0
+
+; =============================================================================
+; sprites
+; pass 1 (BANK_VID): es records 149..0 (shots 140..145 invisible) then copies -> SPL
+r_sprites:
+        ld a,BANK_VID
+        ld (0x7000),a
+        xor a
+        ld (r_nspr),a
+        ld hl,ES_AC+ES_PHYS-1
+rs_scan:
+        ld a,(hl)
+        or a
+        jp nz,rs_hit
+rs_cont:
+        ld a,l
+        or a
+        jp z,rs_copies
+        dec l
+        jp rs_scan
+rs_hit:
+        ld a,l
+        cp 140
+        jp c,rs_ok
+        cp 146
+        jp c,rs_cont            ; player shots 300..305 are invisible
+rs_ok:
+        push hl
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,ES_BASE
+        add hl,de
+        push hl
+        pop ix
+        ld l,(ix+ES_CHR)
+        ld h,(ix+ES_CHR+1)
+        ; x = (xi >> 1) - 32 ; y = (yi >> 1) - 8
+        ld e,(ix+ES_X+2)
+        ld d,(ix+ES_X+3)
+        sra d
+        rr e
+        push hl
+        ld hl,-32
+        add hl,de
+        ld (r_x),hl
+        ld e,(ix+ES_Y+2)
+        ld d,(ix+ES_Y+3)
+        sra d
+        rr e
+        ld hl,-8
+        add hl,de
+        ld (r_y),hl
+        pop hl
+        call put_gfx
+        pop hl
+        jp rs_cont
+rs_copies:
+        ; copies
+        ld a,(v_ncopy)
+        or a
+        jp z,rs_p2
+        ld b,a
+        ld iy,v_copyl
+rs_cp:
+        push bc
+        ld e,(iy+2)
+        ld d,(iy+3)
+        sra d
+        rr e
+        ld hl,-32
+        add hl,de
+        ld (r_x),hl
+        ld e,(iy+4)
+        ld d,(iy+5)
+        sra d
+        rr e
+        ld hl,-8
+        add hl,de
+        ld (r_y),hl
+        ld l,(iy+0)
+        ld h,(iy+1)
+        call put_gfx
+        ld de,6
+        add iy,de
+        pop bc
+        dec b
+        jp nz,rs_cp
+rs_p2:
+        ; pass 2 (BANK_CPAT): pattern cache -> entry+6 = slot
+        ld a,BANK_CPAT
+        ld (0x7000),a
+        ld a,(r_frame)
+        inc a
+        jp nz,rs_f
+        inc a
+rs_f:   ld (r_frame),a
+        ld a,(r_nspr)
+        or a
+        jp z,rs_sat
+        ld b,a
+        ld iy,SPL
+rs_pc:
+        push bc
+        ld l,(iy+0)
+        ld h,(iy+1)
+        call cell_slot
+        ld (iy+6),a
+        ld de,8
+        add iy,de
+        pop bc
+        djnz rs_pc
+rs_sat:
+        ; pass 3: SAT
+        ld hl,VR_SAT
+        call vwr
+        ld a,(r_nspr)
+        or a
+        jp z,rs_term
+        ld b,a
+        ld iy,SPL
+rs_st:
+        ld a,(iy+5)
+        dec a
+        out (0x98),a
+        ld a,(iy+3)
+        bit 7,(iy+4)
+        jp z,rs_x
+        add a,32
+rs_x:   out (0x98),a
+        ld a,(iy+6)
+        add a,a
+        add a,a
+        out (0x98),a
+        xor a
+        out (0x98),a
+        ld de,8
+        add iy,de
+        djnz rs_st
+rs_term:
+        ld a,216
+        out (0x98),a
+        ; pass 4 (BANK_CCOL): SAT-slot line colours, only when (cell, flags) changed
+        ld a,BANK_CCOL
+        ld (0x7000),a
+        ld a,(r_nspr)
+        or a
+        jp z,rs_end
+        ld (r_cnt),a
+        xor a
+        ld (r_cnt+1),a          ; SAT index
+        ld iy,SPL
+        ld ix,CSHADOW
+rs_co:
+        ld e,0
+        ld a,(iy+2)
+        or a
+        jp z,rs_c0
+        ld e,0x40
+rs_c0:  bit 7,(iy+4)
+        jp z,rs_c1
+        set 7,e
+rs_c1:  ld l,(iy+0)
+        ld h,(iy+1)
+        ld a,(ix+0)
+        cp l
+        jp nz,rs_cw
+        ld a,(ix+1)
+        cp h
+        jp nz,rs_cw
+        ld a,(ix+2)
+        cp e
+        jp z,rs_cn
+rs_cw:  ld (ix+0),l
+        ld (ix+1),h
+        ld (ix+2),e
+        push hl
+        ld a,(r_cnt+1)
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld bc,VR_SCOL
+        add hl,bc
+        call vwr
+        pop hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld bc,0x8000
+        add hl,bc
+        ld b,16
+rs_cl:  ld a,(hl)
+        or e
+        out (0x98),a
+        inc hl
+        djnz rs_cl
+rs_cn:  ld de,3
+        add ix,de
+        ld de,8
+        add iy,de
+        ld hl,r_cnt+1
+        inc (hl)
+        ld hl,r_cnt
+        dec (hl)
+        jp nz,rs_co
+rs_end:
+        ld a,(v_data_bank)
+        ld (0x7000),a
+        ret
+
+; put_gfx: HL = chr / gfx id, (r_x, r_y) = origin ; appends cells to SPL (BANK_VID mapped)
+put_gfx:
+        ld de,1000
+        or a
+        sbc hl,de
+        ret z                   ; 1000
+        dec hl
+        ld a,h
+        or l
+        ret z                   ; 1001
+        ld de,1001
+        add hl,de
+        ld de,2200
+        push hl
+        or a
+        sbc hl,de
+        pop hl
+        ret nc
+        ld de,vid_chr2g
+        add hl,de
+        ld a,(hl)
+        or a
+        ret z
+        dec a
+        ld l,a
+        ld h,0
+        ld e,l
+        ld d,h
+        add hl,hl
+        add hl,de               ; *3
+        ld de,vid_gtab
+        add hl,de
+        ld a,(hl)               ; count
+        or a
+        ret z
+        ld b,a
+        inc hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)               ; entry index
+        ld l,e
+        ld h,d
+        add hl,hl
+        add hl,de
+        add hl,hl               ; *6
+        ld de,vid_gent
+        add hl,de
+pg_l:
+        ld a,(r_nspr)
+        cp MAXSPR
+        ret nc
+        push bc
+        ; sx = x + dx
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        push hl
+        ld hl,(r_x)
+        add hl,de
+        ex de,hl                ; DE = sx
+        pop hl
+        ; cull: -16 < sx < 256
+        ld a,d
+        or a
+        jp z,pg_xok
+        inc a
+        jp nz,pg_skip3
+        ld a,e
+        cp 0xF1
+        jp c,pg_skip3
+pg_xok:
+        ld (r_tmp),de
+        ; sy = y + dy (s8)
+        ld a,(hl)
+        inc hl
+        push hl
+        ld e,a
+        rla
+        sbc a,a
+        ld d,a
+        ld hl,(r_y)
+        add hl,de               ; sy
+        ; cull: -16 < sy < 192
+        ld a,h
+        or a
+        jp z,pg_y0
+        inc a
+        jp nz,pg_skip2
+        ld a,l
+        cp 0xF1
+        jp c,pg_skip2
+        jp pg_yok
+pg_y0:  ld a,l
+        cp 192
+        jp nc,pg_skip2
+pg_yok:
+        ld a,l
+        ld (r_tmp+2),a
+        pop hl
+        ; append: cell w, cc b, x w, y b
+        push hl
+        ld a,(r_nspr)
+        ld l,a
+        inc a
+        ld (r_nspr),a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl               ; *8
+        ld de,SPL
+        add hl,de
+        ex de,hl
+        pop hl
+        ld a,(hl)
+        ld (de),a
+        inc hl
+        inc de
+        ld a,(hl)
+        ld (de),a
+        inc hl
+        inc de
+        ld a,(hl)
+        ld (de),a               ; cc
+        inc hl
+        inc de
+        ld a,(r_tmp)
+        ld (de),a
+        inc de
+        ld a,(r_tmp+1)
+        ld (de),a
+        inc de
+        ld a,(r_tmp+2)
+        ld (de),a
+        pop bc
+        dec b
+        jp nz,pg_l
+        ret
+pg_skip2:
+        pop hl
+        inc hl
+        inc hl
+        inc hl
+        pop bc
+        dec b
+        jp nz,pg_l
+        ret
+pg_skip3:
+        inc hl
+        inc hl
+        inc hl
+        inc hl
+        pop bc
+        dec b
+        jp nz,pg_l
+        ret
+
+; cell_slot: HL = cell id -> A = slot (uploads pattern if needed; BANK_CPAT mapped)
+cell_slot:
+        push hl
+        ld de,CELL_SLOT
+        add hl,de
+        ld a,(hl)
+        or a
+        jp z,cs_miss
+        dec a
+        pop hl
+        jp cs_mark
+cs_miss:
+        ; find a slot not used this frame (clock hand)
+        ld a,(r_frame)
+        ld c,a
+        ld a,(r_hand)
+        ld b,64
+cs_find:
+        inc a
+        and 63
+        ld e,a
+        ld d,0
+        push hl
+        ld hl,SLOT_USED
+        add hl,de
+        ld a,(hl)
+        pop hl
+        cp c
+        ld a,e
+        jp nz,cs_got
+        djnz cs_find
+cs_got:
+        ld (r_hand),a
+        ; evict previous owner
+        push hl
+        ld l,a
+        ld h,0
+        add hl,hl
+        ld de,SLOT_CELL
+        add hl,de
+        ld e,(hl)
+        inc hl
+        ld d,(hl)               ; old cell + 1 stored? (0 = none)
+        ld a,d
+        or e
+        jp z,cs_noold
+        dec de
+        push hl
+        ld hl,CELL_SLOT
+        add hl,de
+        ld (hl),0
+        pop hl
+cs_noold:
+        pop de                  ; DE = &CELL_SLOT[cell]
+        pop bc                  ; BC = cell id
+        push bc
+        inc bc
+        ld (hl),b
+        dec hl
+        ld (hl),c               ; SLOT_CELL[slot] = cell+1
+        ld a,(r_hand)
+        inc a
+        ld (de),a               ; CELL_SLOT[cell] = slot+1
+        ; upload 32 bytes: src 0x8000 + cell*32 -> VR_SPAT + slot*32
+        ld a,(r_hand)
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,VR_SPAT
+        add hl,de
+        call vwr
+        pop hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,0x8000
+        add hl,de
+        ld bc,0x2098
+        otir
+        ld a,(r_hand)
+cs_mark:
+        push af
+        ld e,a
+        ld d,0
+        ld hl,SLOT_USED
+        add hl,de
+        ld a,(r_frame)
+        ld (hl),a
+        pop af
+        ret
+
+; ---- cartridge slot in page 2
+enable_cart_page2:
+        call RSLREG
+        rrca
+        rrca
+        and 3
+        ld c,a
+        ld b,0
+        ld hl,EXPTBL
+        add hl,bc
+        ld a,(hl)
+        and 0x80
+        or c
+        ld c,a
+        inc l
+        inc l
+        inc l
+        inc l
+        ld a,(hl)
+        and 0x0C
+        or c
+        ld h,0x80
+        jp ENASLT
+
+        include "gen/stages.inc"
+        include "gen/s1_video.inc"
+main_end:
+        IF main_end > 0x8000
+        .ERROR main bank overflow
+        ENDIF
+        ds 0x8000-$,0xFF
+
+; ---- BANK_VID contents (page 2 addresses)
+        org 0x8000
+vid_z0p: incbin "gen/s1_z0_pat.bin"
+vid_z1p: incbin "gen/s1_z1_pat.bin"
+vid_z2p: incbin "gen/s1_z2_pat.bin"
+vid_z0c: incbin "gen/s1_z0_col.bin"
+vid_z1c: incbin "gen/s1_z1_col.bin"
+vid_z2c: incbin "gen/s1_z2_col.bin"
+vid_chr2g: incbin "gen/s1_chr2g.bin"
+vid_gtab: incbin "gen/s1_gtab.bin"
+vid_gent: incbin "gen/s1_gent.bin"
+vid_end:
+        IF vid_end > 0xC000
+        .ERROR video bank overflow
+        ENDIF
+        ds 0xC000-$,0xFF

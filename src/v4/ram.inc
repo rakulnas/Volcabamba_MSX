@@ -83,3 +83,14 @@ V_END equ 0xC272
 ES_BASE equ 0xC400 ; 150 records x 32 bytes
 ES_PHYS equ 150
 ES_END equ 0xD6C0
+; ---- render outputs (not part of the traced logic state)
+v_ncopy equ 0xC280 ; 1 byte
+v_copyl equ 0xC281 ; 16 x (gfx w, x w, y w)
+v_hull_req equ 0xC2E2 ; 1 byte
+v_hull_x0 equ 0xC2E3
+v_hull_y0 equ 0xC2E5
+v_hull_w equ 0xC2E7
+v_hull_h equ 0xC2E9
+v_hull_v equ 0xC2EB ; 1 byte
+v_hull_prio equ 0xC2EC ; 1 byte
+v_timeover_vis equ 0xC2ED ; 1 byte

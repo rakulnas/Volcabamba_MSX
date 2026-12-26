@@ -110,6 +110,7 @@ st82_next:
 prologue593:
         ld hl,12
         ld (v_pl_state),hl
+        call pr_hull
         ld hl,(v_intro_t)
         ; m = intro_t % 6 (intro_t >= 0)
         ld c,6
@@ -187,6 +188,7 @@ pr_set50:
         ld bc,0
         call es_set
 pr_l89:
+        call pr_copies
         ld hl,(v_intro_t)
         ld de,89
         call scmp
@@ -231,6 +233,99 @@ pr_end:
         ret
 pr_m    equ 0xEC94
 
+; render: hull request (label_594/595 visual state)
+pr_hull:
+        ld hl,(v_intro_t)
+        ld de,131
+        call scmp
+        ret nc
+        ld a,1
+        ld (v_hull_req),a
+        ld (v_hull_prio),a
+        ld hl,(v_intro_mx)
+        ld (v_hull_x0),hl
+        ex de,hl
+        ld hl,544
+        or a
+        sbc hl,de
+        ld (v_hull_w),hl
+        ld hl,(v_intro_my)
+        ld (v_hull_y0),hl
+        ex de,hl
+        ld hl,272
+        or a
+        sbc hl,de
+        ld (v_hull_h),hl
+        ; v: closed 18..22 / 67..71 -> 1 or 3 ; open 23..66 -> 2 or 4
+        ld hl,(v_intro_t)
+        ld a,h
+        or a
+        ld b,0
+        jp nz,prh_set
+        ld a,l
+        cp 18
+        jp c,prh_set
+        cp 23
+        jp c,prh_closed
+        cp 67
+        jp c,prh_open
+        cp 72
+        jp c,prh_closed
+        jp prh_set
+prh_closed:
+        ld b,1
+        jp prh_late
+prh_open:
+        ld b,2
+prh_late:
+        cp 63
+        jp c,prh_set
+        inc b
+        inc b
+prh_set:
+        ld a,b
+        ld (v_hull_v),a
+        ret
+
+; render: label_596 copies (t 89..112, anim8 odd)
+pr_offs: dw 384,352,320,160,128,96
+pr_copies:
+        ld hl,(v_intro_t)
+        ld de,89
+        call scmp
+        ret c
+        ld de,113
+        call scmp
+        ret nc
+        ld a,(v_anim8)
+        and 1
+        ret z
+        ld b,6
+        ld iy,pr_offs
+prc_l:
+        push bc
+        ; x = 64 + (w - off) ; w = 544 - intro_mx ; y = 64 + h = 64 + 272 - intro_my
+        ld hl,(v_hull_w)
+        ld de,64
+        add hl,de
+        ld e,(iy+0)
+        ld d,(iy+1)
+        or a
+        sbc hl,de
+        push hl
+        ld hl,(v_hull_h)
+        ld de,64
+        add hl,de
+        ex de,hl
+        pop hl
+        ld bc,2100
+        call add_copy
+        inc iy
+        inc iy
+        pop bc
+        djnz prc_l
+        ret
+
 ; ---------------------------------------------------------------- label_597 downed mothership
 fall_tt: dw 2,8,16,18,24,32,36,42,50,58
 fall_tx: dw 384,240,120,80,300,200,232,180,128,64
@@ -270,6 +365,21 @@ f597_w:
         ld de,17
         call scmp
         ret c
+        ld (v_hull_w),hl
+        ld a,1
+        ld (v_hull_req),a
+        xor a
+        ld (v_hull_v),a
+        ld (v_hull_prio),a
+        ld hl,(v_fall_x)
+        ld (v_hull_x0),hl
+        ld hl,(v_fall_y)
+        ld (v_hull_y0),hl
+        ex de,hl
+        ld hl,272
+        or a
+        sbc hl,de
+        ld (v_hull_h),hl
         ld b,10
         ld hl,fall_tt
         ld c,0
