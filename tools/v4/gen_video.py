@@ -43,27 +43,19 @@ def enc8(t):
     return bytes(pat), bytes(col)
 
 
-zones = [dict() for _ in range(3)]       # (pat,col) -> name
-zpat = [[] for _ in range(3)]; zcol = [[] for _ in range(3)]
+def dec8(pat, col):
+    out = []
+    for y in range(8):
+        fg, bg = col[y] >> 4, col[y] & 15
+        for x in range(8):
+            out.append(fg if pat[y] & (0x80 >> x) else bg)
+    return out
 
 
-def name_for(z, tile):
-    key = enc8(tile)
-    if key not in zones[z]:
-        if len(zones[z]) >= 256:
-            raise SystemExit(f'zone {z} overflow')
-        zones[z][key] = len(zones[z]); zpat[z].append(key[0]); zcol[z].append(key[1])
-    return zones[z][key]
-
-
+attr = A.arr(f, f'stage{ST}_attr')
+mother_t = A.tiles('gen_mother.c', 'mother_tile_data')
+mother_m = [A.arr('gen_mother.c', f'mother_map{v}') for v in range(5)]
 EMPTY = [[0] * 8 for _ in range(8)]
-for z in range(3):
-    name_for(z, EMPTY)                    # name 0 = empty (backdrop) in every zone
-# HUD (zone 0) and stones (zone 2), stars (every zone)
-hud_template = [name_for(0, hud[HUD_TEMPLATE + x]) for x in range(30)]
-hud_digits = [name_for(0, hud[HUD_DIGIT0 + d]) for d in range(10)]
-stones = [name_for(2, hud[STONE0 + k]) for k in range(3)]
-stars = [[name_for(z, hud[STAR_TILES + k]) for k in range(24)] for z in range(3)]
 
 
 def zone_of_row(r):
@@ -76,7 +68,61 @@ def tile_of_id(i):
     return stiles[lut[i]]
 
 
-# pokes that can change the map (stage 1): (row, id)
+class TileSet:
+    def __init__(self):
+        self.zones = [dict() for _ in range(3)]
+        self.pat = [[] for _ in range(3)]; self.col = [[] for _ in range(3)]
+        self.hip = [bytearray(256) for _ in range(3)]
+        for z in range(3):
+            self.name(z, EMPTY)
+        self.hud_template = [self.name(0, hud[HUD_TEMPLATE + x]) for x in range(30)]
+        self.hud_digits = [self.name(0, hud[HUD_DIGIT0 + d]) for d in range(10)]
+        self.stones = [self.name(2, hud[STONE0 + k]) for k in range(3)]
+        self.stars = [[self.name(z, hud[STAR_TILES + k]) for k in range(24)] for z in range(3)]
+
+    def name(self, z, tile, hard=None):
+        key = enc8(tile)
+        if key not in self.zones[z]:
+            if len(self.zones[z]) >= 256:
+                if hard != 'hull':
+                    raise SystemExit(f'zone {z} overflow ({hard})')
+                # full: reuse the closest existing tile (pixel-colour mismatches)
+                self.approx = getattr(self, 'approx', 0) + 1
+                want = dec8(*key)
+                best = min(self.zones[z].items(), key=lambda kv: sum(a != b for a, b in zip(dec8(*kv[0]), want)))
+                return best[1]
+            self.zones[z][key] = len(self.zones[z]); self.pat[z].append(key[0]); self.col[z].append(key[1])
+        return self.zones[z][key]
+
+    def names_for(self, c0, c1):
+        out = bytearray(22 * (c1 - c0))
+        for r in range(22):
+            z = zone_of_row(r)
+            for c in range(c0, c1):
+                i = mp[c * 22 + r]
+                n = self.name(z, tile_of_id(i), 'map')
+                out[r * (c1 - c0) + (c - c0)] = n
+                if i < len(attr) and attr[i] >= 3:
+                    self.hip[z][n] = 1
+        return out
+
+    def hull_grid(self, v, z, rows):
+        g = bytearray(34 * 17)
+        for r in rows:
+            for c in range(34):
+                g[r * 34 + c] = self.name(z, mother_t[mother_m[v][r * 34 + c]], 'hull')
+        return g
+
+    def write(self, tag):
+        for z in range(3):
+            (OUT / f's{ST}{tag}_z{z}_pat.bin').write_bytes(b''.join(self.pat[z]))
+            (OUT / f's{ST}{tag}_z{z}_col.bin').write_bytes(b''.join(self.col[z]))
+        (OUT / f's{ST}{tag}_hip.bin').write_bytes(b''.join(bytes(h) for h in self.hip))
+
+
+# set A: the whole stage
+SA = TileSet()
+names = SA.names_for(0, COLS)
 poke_rows = set()
 if ST == 1:
     poke_rows |= {(0, 189), (0, 1), (1, 1), (10, 600), (11, 610), (10, 601), (11, 611)}
@@ -86,28 +132,69 @@ if ST == 1:
     for r0, ids in tabs:
         for k, i in enumerate(ids):
             poke_rows.add((r0 + k, i))
-
-names = bytearray(22 * COLS)              # row-major
-for r in range(22):
-    z = zone_of_row(r)
-    for c in range(COLS):
-        names[r * COLS + c] = name_for(z, tile_of_id(mp[c * 22 + r]))
 zlut = bytearray(3 * 1024)
 for (r, i) in sorted(poke_rows):
     z = zone_of_row(r)
-    zlut[z * 1024 + i] = name_for(z, tile_of_id(i))
-# every id already present in a zone is valid there too
+    zlut[z * 1024 + i] = SA.name(z, tile_of_id(i), 'poke')
 for r in range(22):
     z = zone_of_row(r)
     for c in range(COLS):
-        i = mp[c * 22 + r]
-        zlut[z * 1024 + i] = names[r * COLS + c]
-
-for z in range(3):
-    (OUT / f's{ST}_z{z}_pat.bin').write_bytes(b''.join(zpat[z]))
-    (OUT / f's{ST}_z{z}_col.bin').write_bytes(b''.join(zcol[z]))
+        zlut[z * 1024 + mp[c * 22 + r]] = names[r * COLS + c]
+SA.write('a')
 (OUT / f's{ST}_names.bin').write_bytes(bytes(names))
 (OUT / f's{ST}_zlut.bin').write_bytes(bytes(zlut))
+for z in range(3):   # compatibility names used by main.asm
+    (OUT / f's{ST}_z{z}_pat.bin').write_bytes(b''.join(SA.pat[z]))
+    (OUT / f's{ST}_z{z}_col.bin').write_bytes(b''.join(SA.col[z]))
+hud_template, hud_digits, stones, stars = SA.hud_template, SA.hud_digits, SA.stones, SA.stars
+zpat = SA.pat
+
+
+def hull_rows_by_zone(seq):
+    """seq: list of (y0, h) -> per screen zone, the hull map rows that can appear there"""
+    rz = [set(), set(), set()]
+    for (y0, h) in seq:
+        ty0 = (y0 - 8) // 16
+        for r in range(h):
+            if 0 <= ty0 + r < 17 and r < 22:
+                rz[zone_of_row(r)].add(ty0 + r)
+    return rz
+
+
+hull_info = {}
+if ST == 1:
+    # intro (label_593): intro_my 168 -> 264, versions 0..4 ; scroll 0..16 -> columns 0..47
+    seq = [(my, min(17, (272 - my + 15) // 16)) for my in range(168, 265, 16)]
+    SB = TileSet(); nb = SB.names_for(0, 48)
+    rz = hull_rows_by_zone(seq)
+    gb = [[SB.hull_grid(v, z, rz[z]) for z in range(3)] for v in range(5)]
+    SB.write('b')
+    (OUT / f's{ST}b_names.bin').write_bytes(bytes(nb))
+    (OUT / f's{ST}b_hull.bin').write_bytes(b''.join(bytes(g) for vv in gb for g in vv))
+    # downed mothership (label_597): fall_x 32.., fall_y 264 -> ; scroll 119..131 -> columns 119..162
+    fx, fy, seq = 32, 264, []
+    for t in range(200):
+        m = t % 6
+        if m in (0, 3): fx += 16
+        if m == 2: fy = max(0, fy - 16)
+        if 544 - fx <= 16: break
+        seq.append((fy, min(17, (272 - fy + 15) // 16)))
+    # fall sets split by scroll column (fall_t advances 8 per column from column 119); rows with +-8 tick margin
+    FALL_PHASES = [(119, 122), (123, 126), (127, 131)]
+    fall_sets = []
+    for k, (s0, s1) in enumerate(FALL_PHASES):
+        S = TileSet(); nn = S.names_for(s0, s1 + 32)
+        t0 = max(0, (s0 - 119) * 8 - 8); t1 = min(len(seq), (s1 - 119 + 1) * 8 + 8)
+        rz = hull_rows_by_zone(seq[t0:t1])
+        gg = [S.hull_grid(0, z, rz[z]) for z in range(3)]
+        tag = 'cde'[k]
+        S.write(tag)
+        (OUT / f's{ST}{tag}_names.bin').write_bytes(bytes(nn))
+        (OUT / f's{ST}{tag}_hull.bin').write_bytes(b''.join(bytes(g) for g in gg))
+        fall_sets.append(S)
+    SC, SD, SE = fall_sets
+    hull_info = {k: [len(x) for x in S.pat] for k, S in zip('BCDE', (SB, SC, SD, SE))}
+    hull_info['approx'] = [getattr(x, 'approx', 0) for x in (SB, SC, SD, SE)]
 
 # ------------------------------------------------------------------ sprites
 td, pcs, gfx, index = A.sprites(ST if ST <= 6 else 1)
@@ -201,5 +288,5 @@ inc.append('stone_names: db ' + ','.join(map(str, stones)))
 for z in range(3):
     inc.append(f'star_names_z{z}: db ' + ','.join(map(str, stars[z])))
 (OUT / f's{ST}_video.inc').write_text('\n'.join(inc) + '\n')
-print(json.dumps({'zones': [len(x) for x in zpat], 'cells': len(cell_list), 'cell_bytes': len(cpat) + len(ccol),
+print(json.dumps({'hull_sets': hull_info, 'zones': [len(x) for x in zpat], 'cells': len(cell_list), 'cell_bytes': len(cpat) + len(ccol),
                   'gent': len(ent), 'gfx': len(gfx), 'layer2_pixels': layer2_pixels}))

@@ -25,6 +25,7 @@ v_ticks         equ 0xEC9A
 
 init:
         di
+        ld sp,0xF380
         call enable_cart_page2
         ; clear work RAM
         ld hl,0xC000
@@ -32,9 +33,9 @@ init:
         ld bc,0x1FFF
         ld (hl),0
         ldir
-        ld hl,0xE100
-        ld de,0xE101
-        ld bc,0x0DFF
+        ld hl,0xE000
+        ld de,0xE001
+        ld bc,0x0EFF
         ld (hl),0
         ldir
         ld a,BANK_DATA

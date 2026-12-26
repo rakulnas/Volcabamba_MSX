@@ -41,7 +41,7 @@ v_npoke equ 0xEC40
 v_data_bank equ 0xEC9C
 
 ; ---- main-bank RAM
-TRAMP   equ 0xF0C0              ; trampoline code (copied)
+TRAMP   equ 0xF040              ; trampoline code (copied) F040-F05F ; F0A0-F27F logic hitbox memo
 r_col   equ 0xECA0              ; scroll column drawn
 r_frame equ 0xECA2
 r_hand  equ 0xECA3
@@ -68,7 +68,23 @@ CELL_SLOT equ 0xED00            ; 384 bytes: cell -> slot+1
 SLOT_CELL equ 0xEE80            ; 64 words
 SLOT_USED equ 0xEF00            ; 64 bytes
 SPL     equ 0xEF40              ; 32 x 8 (cell w, cc b, x w, y b, slot b, -) -> EF40..F03F
-SATBUF  equ 0xC300              ; 32*4 + 1
+r_starc equ 0xC300              ; 18 star columns (0xFF none)
+r_starn equ 0xC312              ; 18 star names written
+r_set   equ 0xC324              ; active tile set
+r_hx    equ 0xC325
+r_hy    equ 0xC327
+r_hv    equ 0xC329
+r_hreq  equ 0xC32A
+rd_desc equ 0xC32B              ; copy of the active set descriptor (16)
+rd_tx0  equ 0xC33B
+rd_ty0  equ 0xC33C
+rd_w    equ 0xC33D
+rd_h    equ 0xC33E
+rd_row  equ 0xC33F
+rd_src  equ 0xC340
+rd_grid equ 0xC342
+rd_hipz equ 0xC344
+rd_hw   equ 0xC346              ; hull columns in this row
 CSHADOW equ 0xC390              ; 32 x (cell w, flags b)
 
 MAXSPR  equ 32
@@ -306,6 +322,10 @@ rj_6:   ld l,c
 ; HL = VRAM address -> write mode (interrupts briefly disabled)
 vwr:
         di
+        xor a                   ; R14 = 0: the V9938 address counter carries into R14 past 0x3FFF
+        out (0x99),a
+        ld a,0x8E
+        out (0x99),a
         ld a,l
         out (0x99),a
         ld a,h
@@ -426,6 +446,7 @@ stage_video:
         ld de,vid_z2c
         ld bc,S1_Z2_N*8
         call vcopy
+        call load_sets
         ld a,(v_data_bank)
         ld (0x7000),a
         ; names: clear, HUD template, stones row
@@ -460,6 +481,13 @@ st_l:   out (0x98),a
         ldir
         ld a,1
         ld (r_frame),a
+        ld a,0xFF
+        ld (r_set),a
+        ld hl,r_starc
+        ld b,18
+sv_sc:  ld (hl),0xFF
+        inc hl
+        djnz sv_sc
         ld hl,0xFFFF
         ld (r_col),hl
         ld (r_hud_sc),hl
@@ -482,47 +510,322 @@ st_l:   out (0x98),a
         ei
         ret
 
+; load_sets: tile sets B..E into VRAM (patterns base, colours base + 0x2000), zones at +0x800
+; table: bank, set base (VRAM bits 16..13 as 8 KB units: pattern unit, colour = unit+1), then 6 x (src, len)
+set_load_tab:
+        db BANK_TILES1,2
+        dw T_B_Z0_PAT,T_B_Z0_PAT_N,T_B_Z1_PAT,T_B_Z1_PAT_N,T_B_Z2_PAT,T_B_Z2_PAT_N
+        dw T_B_Z0_COL,T_B_Z0_COL_N,T_B_Z1_COL,T_B_Z1_COL_N,T_B_Z2_COL,T_B_Z2_COL_N
+        db BANK_TILES1,4
+        dw T_C_Z0_PAT,T_C_Z0_PAT_N,T_C_Z1_PAT,T_C_Z1_PAT_N,T_C_Z2_PAT,T_C_Z2_PAT_N
+        dw T_C_Z0_COL,T_C_Z0_COL_N,T_C_Z1_COL,T_C_Z1_COL_N,T_C_Z2_COL,T_C_Z2_COL_N
+        db BANK_TILES1,6
+        dw T_D_Z0_PAT,T_D_Z0_PAT_N,T_D_Z1_PAT,T_D_Z1_PAT_N,T_D_Z2_PAT,T_D_Z2_PAT_N
+        dw T_D_Z0_COL,T_D_Z0_COL_N,T_D_Z1_COL,T_D_Z1_COL_N,T_D_Z2_COL,T_D_Z2_COL_N
+        db BANK_TILES2,8
+        dw T_E_Z0_PAT,T_E_Z0_PAT_N,T_E_Z1_PAT,T_E_Z1_PAT_N,T_E_Z2_PAT,T_E_Z2_PAT_N
+        dw T_E_Z0_COL,T_E_Z0_COL_N,T_E_Z1_COL,T_E_Z1_COL_N,T_E_Z2_COL,T_E_Z2_COL_N
+load_sets:
+        ld ix,set_load_tab
+        ld b,4
+ls_set: push bc
+        ld a,(ix+0)
+        ld (0x7000),a
+        ld a,(ix+1)
+        ld (r_tmp),a            ; 8 KB unit of the pattern table
+        ld c,0                  ; zone / table counter 0..5
+ls_z:   push bc
+        ; VRAM = unit*8K (+8K for colours) + (zone%3)*2K
+        ld a,c
+        cp 3
+        ld a,(r_tmp)
+        jp c,ls_p
+        inc a
+        ld e,c
+        dec e
+        dec e
+        dec e
+        jp ls_a
+ls_p:   ld e,c
+ls_a:   ; A = 8K unit, E = zone
+        ld h,a                  ; unit -> address bits: unit*0x2000 = (unit<<13)
+        ld a,e
+        add a,a
+        add a,a
+        add a,a                 ; zone*8 (x 256 = zone * 0x800)
+        ld l,a                  ; temp
+        ld a,h
+        rrca
+        rrca
+        rrca                    ; unit low 3 bits -> bits 7..5
+        and 0xE0
+        add a,l
+        ld d,a                  ; address high byte (bits 15..8)
+        ld a,h
+        rrca
+        rrca
+        rrca
+        and 0x01                ; bit 16 (unit bit 3)
+        ld l,0
+        ld h,d
+        call vwr17
+        ld l,(ix+2)
+        ld h,(ix+3)
+        ld c,(ix+4)
+        ld b,(ix+5)
+ls_c:   ld a,(hl)
+        out (0x98),a
+        inc hl
+        dec bc
+        ld a,b
+        or c
+        jp nz,ls_c
+        ld de,4
+        add ix,de
+        pop bc
+        inc c
+        ld a,c
+        cp 6
+        jp c,ls_z
+        ld de,2
+        add ix,de
+        pop bc
+        djnz ls_set
+        ; back to the 0..16K window
+        ld b,0
+        ld c,14
+        jp vreg
+
+; vwr17: A = VRAM bit 16, HL = bits 15..0 -> write mode (R14 = bits 16..14)
+vwr17:
+        push bc
+        ld c,a
+        ld a,h
+        rlca
+        rlca
+        and 3
+        ld b,a
+        ld a,c
+        add a,a
+        add a,a
+        or b
+        ld b,a
+        ld c,14
+        call vreg
+        pop bc
+        di
+        ld a,l
+        out (0x99),a
+        ld a,h
+        and 0x3F
+        or 0x40
+        out (0x99),a
+        ei
+        ret
+
 ; =============================================================================
 render:
         call r_names
+        call r_stars
         call r_hud
         jp r_sprites
 
-; ---- full playfield when the scroll column changes
+; ---- tile sets: A = whole stage, B = intro (mothership launch), C/D/E = downed mothership
+; descriptor: R4, R10, names bank, names addr(w), width(w), first col(w), hull grids(w), hip(w), versions(b), pad
+set_desc:
+        db 0x03,0x00,BANK_NAMES
+        dw 0x8000,STAGE1_COLS,0,0,0
+        db 0,0,0
+        db 0x0B,0x01,BANK_HULLB
+        dw T_B_NAMES,48,0,T_B_HULL,T_B_HIP
+        db 1,0,0
+        db 0x13,0x02,BANK_HULLCDE
+        dw T_C_NAMES,36,119,T_C_HULL,T_C_HIP
+        db 0,0,0
+        db 0x1B,0x03,BANK_HULLCDE
+        dw T_D_NAMES,36,123,T_D_HULL,T_D_HIP
+        db 0,0,0
+        db 0x23,0x04,BANK_HULLCDE
+        dw T_E_NAMES,37,127,T_E_HULL,T_E_HIP
+        db 0,0,0
+SD_R4   equ 0
+SD_R10  equ 1
+SD_BANK equ 2
+SD_SRC  equ 3
+SD_W    equ 5
+SD_C0   equ 7
+SD_HULL equ 9
+SD_HIP  equ 11
+SD_VER  equ 13
+
+; A = set wanted now
+pick_set:
+        ld a,(v_hull_req)
+        or a
+        ret z
+        ld a,(v_hull_prio)
+        or a
+        ld a,1
+        ret nz
+        ld hl,(v_scroll_col)
+        ld a,h
+        or a
+        jp nz,ps_a
+        ld a,l
+        cp 119
+        jp c,ps_a
+        cp 123
+        ld a,2
+        ret c
+        ld a,l
+        cp 127
+        ld a,3
+        ret c
+        ld a,l
+        cp 132
+        ld a,4
+        ret c
+ps_a:   xor a
+        ret
+
+; ---- playfield redraw when scroll column, tile set or mothership state changes
 r_names:
+        call pick_set
+        ld c,a
+        ld a,(r_set)
+        cp c
+        jp nz,rn_go
         ld hl,(v_scroll_col)
         ld de,(r_col)
         or a
         sbc hl,de
+        jp nz,rn_go
+        ld a,(v_hull_req)
+        ld b,a
+        ld a,(r_hreq)
+        cp b
+        jp nz,rn_go
+        ld a,b
+        or a
+        ret z                   ; no mothership and nothing moved
+        ld hl,(v_hull_x0)
+        ld de,(r_hx)
+        or a
+        sbc hl,de
+        jp nz,rn_go
+        ld hl,(v_hull_y0)
+        ld de,(r_hy)
+        or a
+        sbc hl,de
+        jp nz,rn_go
+        ld a,(v_hull_v)
+        ld b,a
+        ld a,(r_hv)
+        cp b
         ret z
+rn_go:
+        ld a,(v_hull_req)
+        ld (r_hreq),a
+        ld hl,(v_hull_x0)
+        ld (r_hx),hl
+        ld hl,(v_hull_y0)
+        ld (r_hy),hl
+        ld a,(v_hull_v)
+        ld (r_hv),a
         ld hl,(v_scroll_col)
         ld (r_col),hl
-        ld a,BANK_NAMES
-        ld (0x7000),a
-        ld de,0x8000
-        add hl,de               ; row 0 source
-        ex de,hl
-        ld hl,VR_NAME+32
-        ld b,22
-rn_row:
-        push bc
-        push de
-        push hl
-        call vwr
-        ex de,hl
-        ld bc,0x2098            ; 32 bytes to port 98h
-        otir
-        pop hl
-        ld de,32
+        ld a,c
+        ld (r_set),a
+        ; descriptor -> rd_desc
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        ld l,a
+        ld h,0
+        ld de,set_desc
         add hl,de
-        pop de
-        ex de,hl
-        ld bc,STAGE1_COLS
-        add hl,bc
-        ex de,hl
-        pop bc
-        djnz rn_row
-        ; overlay applied pokes (PSTORE) inside the view
+        ld de,rd_desc
+        ld bc,16
+        ldir
+        ld a,(rd_desc+SD_BANK)
+        ld (0x7000),a
+        ; hull rectangle (only for sets with hull data)
+        xor a
+        ld (rd_h),a
+        ld hl,(rd_desc+SD_HULL)
+        ld a,h
+        or l
+        jp z,rn_nohull
+        ld a,(v_hull_req)
+        or a
+        jp z,rn_nohull
+        call hull_rect
+rn_nohull:
+        ; source = names + (scroll_col - c0)
+        ld hl,(v_scroll_col)
+        ld de,(rd_desc+SD_C0)
+        or a
+        sbc hl,de
+        ld de,(rd_desc+SD_SRC)
+        add hl,de
+        ld (rd_src),hl
+        xor a
+        ld (rd_row),a
+rn_row:
+        ; VRAM row address
+        ld a,(rd_row)
+        inc a
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,VR_NAME
+        add hl,de
+        call vwr
+        ld a,(rd_h)
+        ld b,a
+        ld a,(rd_row)
+        cp b
+        jp c,rn_hullrow
+        ld hl,(rd_src)
+        ld bc,0x2098
+        otir
+        jp rn_next
+rn_hullrow:
+        call hull_row
+rn_next:
+        ld hl,(rd_src)
+        ld de,(rd_desc+SD_W)
+        add hl,de
+        ld (rd_src),hl
+        ld a,(rd_row)
+        inc a
+        ld (rd_row),a
+        cp 22
+        jp c,rn_row
+        ; tile-set registers
+        ld a,(rd_desc+SD_R4)
+        ld b,a
+        ld c,4
+        call vreg
+        ld a,(rd_desc+SD_R10)
+        ld b,a
+        ld c,10
+        call vreg
+        ; stars were overwritten
+        ld hl,r_starc
+        ld b,18
+rn_sc:  ld (hl),0xFF
+        inc hl
+        djnz rn_sc
+        ; applied pokes (only meaningful in set A)
+        ld a,(r_set)
+        or a
+        jp nz,rn_done
         ld a,(v_nstore)
         or a
         jp z,rn_done
@@ -539,7 +842,7 @@ rn_ps:
         inc hl
         ld c,(hl)
         inc hl
-        ld b,(hl)               ; BC = id, A = row, DE = col
+        ld b,(hl)
         call put_cell
         pop hl
         ld de,5
@@ -549,6 +852,372 @@ rn_ps:
 rn_done:
         ld a,(v_data_bank)
         ld (0x7000),a
+        ret
+
+; hull_rect: tx0 = x0/16, ty0 = (y0-8)/16 (C truncation), w/h clamped like FIX23 draw_hull
+hull_rect:
+        ld hl,(v_hull_x0)
+        srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
+        ld a,l
+        ld (rd_tx0),a
+        ld hl,(v_hull_y0)
+        ld de,-8
+        add hl,de
+        bit 7,h
+        jp z,hr_y
+        ld hl,0
+hr_y:   srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
+        ld a,l
+        ld (rd_ty0),a
+        ; w = (hull_w+15)/16 ; <= 32 ; <= 34 - tx0
+        ld hl,(v_hull_w)
+        ld de,15
+        add hl,de
+        srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
+        ld a,l
+        cp 33
+        jp c,hr_w1
+        ld a,32
+hr_w1:  ld b,a
+        ld a,(rd_tx0)
+        ld c,a
+        ld a,34
+        sub c
+        cp b
+        jp nc,hr_w2
+        ld b,a
+hr_w2:  ld a,b
+        ld (rd_w),a
+        ; h = (hull_h+15)/16 ; <= 17 - ty0 ; <= 22
+        ld hl,(v_hull_h)
+        ld de,15
+        add hl,de
+        srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
+        ld a,l
+        cp 23
+        jp c,hr_h1
+        ld a,22
+hr_h1:  ld b,a
+        ld a,(rd_ty0)
+        ld c,a
+        ld a,17
+        sub c
+        cp b
+        jp nc,hr_h2
+        ld b,a
+hr_h2:  ld a,b
+        ld (rd_h),a
+        ret
+
+; hull_row: compose map names (rd_src) with the mothership row for rd_row, VRAM pointer already set
+hull_row:
+        ; zone = (row + 1) >> 3
+        ld a,(rd_row)
+        inc a
+        rrca
+        rrca
+        rrca
+        and 3
+        ld c,a                  ; zone
+        ; hip table = hip + zone*256
+        ld hl,(rd_desc+SD_HIP)
+        add a,h
+        ld h,a
+        ld (rd_hipz),hl
+        ; grid = hull + (ver ? v*3 : 0) + zone) * 578 + (ty0 + row)*34 + tx0
+        ld a,(rd_desc+SD_VER)
+        or a
+        ld a,c
+        jp z,hw_nv
+        ld a,(v_hull_v)
+        ld b,a
+        add a,a
+        add a,b
+        add a,c
+hw_nv:  ld l,a
+        ld h,0
+        ld de,578
+        call mul_hl_de
+        push hl
+        ld a,(rd_ty0)
+        ld b,a
+        ld a,(rd_row)
+        add a,b
+        ld l,a
+        ld h,0
+        ld de,34
+        call mul_hl_de
+        pop de
+        add hl,de
+        ld a,(rd_tx0)
+        ld e,a
+        ld d,0
+        add hl,de
+        ld de,(rd_desc+SD_HULL)
+        add hl,de
+        ex de,hl                ; DE = hull row
+        ld hl,(rd_src)
+        ld a,(rd_w)
+        ld b,a                  ; hull columns
+        ld c,32
+hw_l:   ld a,b
+        or a
+        jp z,hw_plain
+        dec b
+        ld a,(de)               ; hull name
+        inc de
+        or a
+        jp z,hw_plain
+        push af
+        ld a,(hl)               ; map name
+        or a
+        jp z,hw_hull
+        ld a,(v_hull_prio)
+        or a
+        jp z,hw_map
+        push hl
+        ld l,(hl)
+        ld a,(rd_hipz+1)
+        ld h,a
+        ld a,(hl)               ; 1 = high-priority map tile
+        pop hl
+        or a
+        jp nz,hw_map
+hw_hull:
+        pop af
+        out (0x98),a
+        inc hl
+        dec c
+        jp nz,hw_l
+        ret
+hw_map: pop af
+hw_plain:
+        ld a,(hl)
+        out (0x98),a
+        inc hl
+        dec c
+        jp nz,hw_l
+        ret
+
+; HL = HL * DE (16-bit)
+mul_hl_de:
+        ld b,h
+        ld c,l
+        ld hl,0
+        ld a,16
+mhd_l:  add hl,hl
+        ex de,hl
+        add hl,hl
+        ex de,hl
+        jp nc,mhd_n
+        add hl,bc
+mhd_n:  dec a
+        jp nz,mhd_l
+        ret
+
+; ---- stars (label_082 drawn like FIX23 draw_stars): only on empty cells
+star_col_tab: db 2,2,1,0,2,0,1,2,0,0,1,2,2,0,2,2,1,0   ; 7 -> 0, 8 -> 1, else 2
+r_stars:
+        ld a,(v_stage)
+        cp 1
+        ret nz
+        ld b,18
+        ld c,0                  ; star index = row
+rst_l:
+        push bc
+        ; restore the previous cell if it still shows our star
+        ld hl,r_starc
+        ld e,c
+        ld d,0
+        add hl,de
+        ld a,(hl)
+        cp 0xFF
+        jp z,rst_new
+        ld (hl),0xFF
+        call star_addr          ; HL = VRAM of (row c, col a)
+        push hl
+        call vrd
+        ld hl,r_starn
+        add hl,de
+        cp (hl)
+        pop hl
+        jp nz,rst_new
+        call vwr
+        xor a
+        out (0x98),a
+rst_new:
+        ; x = star_x[i] ; if (anim8 & 1) == 0 : x += 256 ; if x >= 576 : x -= 512
+        pop bc
+        push bc
+        ld l,c
+        ld h,0
+        add hl,hl
+        ld de,v_star_x
+        add hl,de
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        ex de,hl
+        ld a,(v_anim8)
+        and 1
+        jp nz,rst_x
+        ld de,256
+        add hl,de
+        ld de,576
+        push hl
+        or a
+        sbc hl,de
+        pop hl
+        jp c,rst_x
+        ld de,-512
+        add hl,de
+rst_x:  ld de,-64
+        add hl,de
+        sra h
+        rr l                    ; px
+        ld a,h
+        or a
+        jp nz,rst_next          ; px < 0 or > 255
+        ld a,l
+        ld (r_tmp),a
+        rrca
+        rrca
+        rrca
+        and 31                  ; cx
+        pop bc
+        push bc
+        push af
+        call star_addr
+        push hl
+        call vrd
+        pop hl
+        or a
+        jp nz,rst_occ
+        ; name = star_names_z[zone][colidx*8 + (px & 7)]
+        pop af
+        pop bc
+        push bc
+        push af
+        push hl
+        ld e,c
+        ld d,0
+        ld hl,star_col_tab
+        add hl,de
+        ld a,(hl)
+        add a,a
+        add a,a
+        add a,a
+        ld e,a
+        ld a,(r_tmp)
+        and 7
+        add a,e
+        ld e,a
+        ld a,c
+        inc a
+        rrca
+        rrca
+        rrca
+        and 3
+        ld hl,star_names_z0
+        jp z,rst_z
+        ld hl,star_names_z1
+        dec a
+        jp z,rst_z
+        ld hl,star_names_z2
+rst_z:  add hl,de
+        ld a,(hl)
+        pop hl
+        push af
+        call vwr
+        pop af
+        out (0x98),a
+        ld d,a
+        pop af                  ; cx
+        pop bc
+        push bc
+        ld hl,r_starc
+        ld e,c
+        ld c,d
+        ld d,0
+        add hl,de
+        ld (hl),a
+        ld de,18
+        add hl,de
+        ld (hl),c               ; r_starn
+        jp rst_next
+rst_occ:
+        pop af
+rst_next:
+        pop bc
+        inc c
+        dec b
+        jp nz,rst_l
+        ret
+
+; HL = VRAM name address of playfield row C, column A ; preserves DE? (no)
+star_addr:
+        push de
+        ld e,a
+        ld a,c
+        inc a
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld a,e
+        or l
+        ld l,a
+        ld de,VR_NAME
+        add hl,de
+        pop de
+        ret
+
+; read one VRAM byte at HL -> A
+vrd:
+        di
+        xor a
+        out (0x99),a
+        ld a,0x8E
+        out (0x99),a
+        ld a,l
+        out (0x99),a
+        ld a,h
+        and 0x3F
+        out (0x99),a
+        ei
+        nop
+        in a,(0x98)
         ret
 
 ; put_cell: DE = col, A = row, BC = id ; draws if the column is visible (names bank mapped)
@@ -884,7 +1553,7 @@ rs_ok:
         ld d,(ix+ES_Y+3)
         sra d
         rr e
-        ld hl,-8
+        ld hl,-24
         add hl,de
         ld (r_y),hl
         pop hl
@@ -911,7 +1580,7 @@ rs_cp:
         ld d,(iy+5)
         sra d
         rr e
-        ld hl,-8
+        ld hl,-24
         add hl,de
         ld (r_y),hl
         ld l,(iy+0)
@@ -1328,6 +1997,7 @@ enable_cart_page2:
 
         include "gen/stages.inc"
         include "gen/s1_video.inc"
+        include "gen/s1_sets.inc"
 main_end:
         IF main_end > 0x8000
         .ERROR main bank overflow

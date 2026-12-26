@@ -9,3 +9,7 @@ BANK_NAMES      equ 7       ; row-major names + zone LUT
 BANK_VID        equ 8       ; tile patterns/colours + chr2g/gtab/gent
 BANK_CPAT       equ 9       ; sprite cell patterns
 BANK_CCOL       equ 10      ; sprite cell colours
+BANK_HULLB      equ 11      ; set B (intro) names + hull grids + priority
+BANK_HULLCDE    equ 12      ; sets C,D,E (downed mothership)
+BANK_TILES1     equ 13      ; tile patterns/colours sets B,C,D
+BANK_TILES2     equ 14      ; set E

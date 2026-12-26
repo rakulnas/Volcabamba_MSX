@@ -358,19 +358,71 @@ fr3:
 ; ---------------------------------------------------------------- label_115
 ; shot_tile115(px = HL, py = DE) -> NZ if blocked (attr 1 or 4, or stage 5 attr 3)
 shot_tile115:
-        push de
-        call sdiv16             ; c = px/16
-        ex de,hl
-        pop hl
-        push de
-        call sdiv16             ; r = py/16
-        ex de,hl                ; DE = r
-        pop hl                  ; HL = c
-        call view_attr          ; clamps exactly like shot_tile115
+        ; c = px/16 clamped 0..31 (negative -> 0), r = py/16 clamped 0..21: same as C truncation + clamp
+        bit 7,h
+        jp nz,st_c0
+        ld a,h
+        cp 2
+        jp nc,st_c31
+        ld a,l
+        rrca
+        rrca
+        rrca
+        rrca
+        and 0x0F
+        bit 0,h
+        jp z,st_cl
+        or 0x10
+st_cl:  ld l,a
+        jp st_r
+st_c0:  ld l,0
+        jp st_r
+st_c31: ld l,31
+st_r:   ld h,0
+        bit 7,d
+        jp nz,st_r0
+        ; py >= 352 -> 21
+        ld a,d
+        cp 1
+        jp c,st_rlo
+        jp nz,st_r21
+        ld a,e
+        cp 352-256
+        jp nc,st_r21
+        ; 256..351 : r = 16 + (e >> 4)
+        rrca
+        rrca
+        rrca
+        rrca
+        and 0x0F
+        add a,16
+        ld e,a
+        jp st_go
+st_rlo: ld a,e
+        rrca
+        rrca
+        rrca
+        rrca
+        and 0x0F
+        ld e,a
+        jp st_go
+st_r0:  ld e,0
+        jp st_go
+st_r21: ld e,21
+st_go:  ld d,0
+        call va_rok
         cp 1
         jp z,st115_y
         cp 4
         jp z,st115_y
+        ld c,a
+        ld a,(v_stage)
+        cp 5
+        jp nz,st115_n
+        ld a,c
+        cp 3
+        jp z,st115_y
+st115_n:
         xor a
         ret
 st115_y:
