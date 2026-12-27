@@ -387,7 +387,7 @@ pk_search:
         ld a,(mp_id+1)
         ld (hl),a
         pop hl
-        ret
+        jp pk_imm
 pk_snext:
         pop hl
         ld de,-5
@@ -401,6 +401,7 @@ pk_new:
         or a
         sbc hl,de
         ret z                   ; already that tile
+        call pk_imm
         ld hl,(v_npoke)
         ld a,l
         cp POKEQ_MAX
@@ -427,6 +428,24 @@ pk_new:
         inc hl
         ld (hl),d
         ret
+
+; AREA-5/6: the RAM map copy changes at poke time (FIX23 poke(): stage >= 5)
+pk_imm:
+        ld a,(v_stage)
+        cp 5
+        ret c
+        ld hl,(mp_col)
+        ld de,(v_ram_col0)
+        call scmp
+        ret c
+        ld de,(v_ram_col1)
+        call scmp
+        ret nc
+        ld a,(mp_row)
+        cp 22
+        ret nc
+        call pstore_put
+        jp va_inval
 
 ; end of tick: queued pokes inside [ram_col0, ram_col1) become persistent
 apply_pokes:

@@ -31,7 +31,7 @@ lg_end:
 ; ---- data bank (page 2)
         include "gen/chrdef.inc"
 ; ---- stage module: jump table at STG_JT, then the stage logic (page-2 switches always restore the data bank)
-        include "stage_sel.inc"
+        include "stage_selb.inc"
 lgd_end:
         IF lgd_end > 0xC000
         .ERROR data bank overflow

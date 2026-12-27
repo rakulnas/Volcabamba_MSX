@@ -25,9 +25,9 @@ typedef unsigned char u8; typedef signed char s8; typedef int bool;
 GLOBALS = {n: 'v_' + n for n in (
     'scroll_col scroll_sub scroll_speed pl_x pl_y pl_state boss_mode boss_timer boss_death_t boss_pat boss_pat_t '
     'anim8 anim16 stage stage_clear script_end fx_timer music_fade water_y loop_off map_anim8 map_anim16 '
-    'reverse_scroll stone_popup lives score').split()}
+    'reverse_scroll stone_popup lives score stage6_timer background_offset stones_glow').split()}
 ARRAYS = {'en_state': 'en_state', 'en_type': 'en_type', 'en_hp': 'en_hp', 'en_param': 'en_param', 'en_score': 'en_score',
-          'stone_got': 'v_stone_got'}
+          'star_x': 'v_star_x'}
 IGNORED_CALLS = {'se', 'se_vol', 'AUD_stopMusic', 'AUD_playMusic', 'AUD_setMusicVolume', 'AUD_stopAll'}
 
 
@@ -166,6 +166,10 @@ class Gen:
             self.call(node, want=True); return
         if t is c_ast.Assignment:
             self.assign(node); return
+        if t is c_ast.TernaryOp:
+            lf, le = self.lab(), self.lab()
+            self.cond(node.cond, lf); self.expr(node.iftrue); self.emit(f'        jp {le}')
+            self.emit(f'{lf}:'); self.expr(node.iffalse); self.emit(f'{le}:'); return
         if t is c_ast.StructRef and isinstance(node.name, c_ast.ArrayRef) and node.name.name.name == 'es':
             off = {'chr': 20, 'flag': 22, 'type': 24}[node.field.name]
             self.expr(node.name.subscript); self.emit('        call es_ptr')
@@ -319,10 +323,16 @@ class Gen:
             self.es_ix(a[0]); self.emit('        call es_kill'); return
         if name in ('es_getx', 'es_gety'):
             self.es_ix(a[0]); self.emit(f'        call {name}'); return
+        if name == 'es_adir' and not self.isconst(a[2]):
+            self.to_ram(a[1], 'h_t0'); self.to_ram(a[2], 'h_t1'); self.es_ix(a[0])
+            self.emit('        ld a,(h_t0)'); self.emit('        ld hl,(h_t1)'); self.emit('        call es_adirv'); return
         if name == 'es_adir':
             vel = self.const(a[2]); self.adir_used.add(vel)
             self.to_ram(a[1], 'h_t0'); self.es_ix(a[0])
             self.emit('        ld a,(h_t0)'); self.emit(f'        ld hl,adir_{vel}'); self.emit('        call es_adir'); return
+        if name == 'es_aim' and not self.isconst(a[3]):
+            self.to_ram(a[1], 'h_t0'); self.to_ram(a[2], 'h_t1'); self.expr(a[3]); self.emit('        call aimk_set')
+            self.es_ix(a[0]); self.emit('        ld hl,(h_t0)'); self.emit('        ld de,(h_t1)'); self.emit('        call es_aim'); return
         if name == 'es_aim':
             vel = self.const(a[3]); assert vel % 100 == 0
             self.to_ram(a[1], 'h_t0'); self.to_ram(a[2], 'h_t1'); self.es_ix(a[0])
@@ -403,6 +413,24 @@ class Gen:
             self.switch(node, ret_label)
         elif t is c_ast.EmptyStatement:
             pass
+        elif t is c_ast.For:
+            if node.init is not None:
+                if isinstance(node.init, c_ast.DeclList):
+                    for d in node.init.decls: self.local_decl(d)
+                else: self.stmt(node.init, ret_label)
+            top, end = self.lab('f'), self.lab('e')
+            self.emit(f'{top}:')
+            if node.cond is not None: self.cond(node.cond, end)
+            old = getattr(self, 'brk', None); self.brk = end
+            self.stmt(node.stmt, ret_label)
+            self.brk = old
+            if node.next is not None: self.stmt(node.next, ret_label)
+            self.emit(f'        jp {top}'); self.emit(f'{end}:')
+        elif t is c_ast.Break:
+            self.emit(f'        jp {self.brk}')
+        elif t is c_ast.Cast:
+            if isinstance(node.expr, c_ast.FuncCall): self.call(node.expr)
+            elif not isinstance(node.expr, (c_ast.ID, c_ast.Constant)): self.expr(node.expr)
         elif t is c_ast.Decl:
             self.local_decl(node)
         else:
@@ -444,10 +472,15 @@ class Gen:
         self.emit(f'{end}:')
 
     def local_decl(self, d):
-        raise NotImplementedError(f'local decl {d.name}')
+        # locals live in static RAM (the generated code is never re-entered)
+        self.vars[d.name] = f'{self.p}loc_{d.name}'
+        self.extra_vars.add(self.vars[d.name])
+        if d.init is not None:
+            self.assign(c_ast.Assignment('=', c_ast.ID(d.name), d.init))
 
     def func(self, f):
         name = f.decl.name
+        saved = dict(self.vars)
         self.cur_start = len(self.out)
         self.emit(f'{self.fn(name)}:')
         params = f.decl.type.args.params if f.decl.type.args else []
@@ -461,11 +494,13 @@ class Gen:
             self.emit(f'        ld ({self.vars[params[0].name]}),hl     ; argument in HL')
         self.stmt(f.body, None)
         self.emit('        ret')
+        self.vars = saved
 
 
 ENTRY = {3: ['scroll055', 'events587', 'stage3_enemy', 'stage3_reset'],
-         4: ['scroll056', 'events588', 'stage4_enemy', 'stage4_reset']}
-BUDGET_A = {3: 6300, 4: 5000}
+         4: ['scroll056', 'events588', 'stage4_enemy', 'stage4_reset'],
+         56: ['scroll057', 'scroll058', 'events589', 'events590', 'background_tick', 'stage56_enemy', 'stage56_reset']}
+BUDGET_A = {3: 6300, 4: 5000, 56: 5000}
 BUDGET_X = 12300
 
 
@@ -473,7 +508,7 @@ IX_SAFE = {'es_set', 'es_type', 'es_flag', 'es_kill', 'es_getx', 'es_gety', 'scm
            'udiv16', 'hsp_rand', 'view_attr', 'incw', 'decw', 'h_poke_text', 'far_hebi_x', 'far_hebi_y'}
 
 
-IX_ENTRY = {'h3_stage3_enemy:': 'h3_a0_i+100', 'h4_stage4_enemy:': 'h4_a0_i+100'}   # s3_enemy calls it right after enemy_load (IX = record cur_i+100)
+IX_ENTRY = {'h3_stage3_enemy:': 'h3_a0_i+100', 'h4_stage4_enemy:': 'h4_a0_i+100', 'h56_stage56_enemy:': 'h56_a0_i+100'}   # s3_enemy calls it right after enemy_load (IX = record cur_i+100)
 
 
 def simplepeep(lines):
@@ -637,6 +672,10 @@ def preprocess(stage):
         bridge = (FIX / 'gameplay' / 'stage4_bridge.inc').read_text()
         orig = (FIX / 'gameplay' / 'stage4_original.inc').read_text()
         src = PRE + bridge.replace('#include "stage4_original.inc"', orig)
+    elif stage == 56:
+        bridge = (FIX / 'gameplay' / 'stage56_bridge.inc').read_text()
+        orig = (FIX / 'gameplay' / 'stage56_original.inc').read_text()
+        src = PRE + 'static const u8 star_fast[21] = {0,1,0,0,1,1,0,1,0,0,1,0,1,1,0,0,1,0,1,0,1};\n' + bridge.replace('#include "stage56_original.inc"', orig)
     else:
         raise SystemExit('stage not supported yet')
     src = re.sub(r'static volatile u16 dbg_\w+(\[\d+\])?;', '', src)
@@ -671,7 +710,7 @@ def compile_stage(stage, out):
     g.chunks = chunks
     hdr = [f'; generated by tools/v4/hsp2z80.py from FIX23 stage {stage} (do not edit)']
     # RAM: compiler temporaries + stage statics at 0xDF80..0xDFFF
-    ram = ['h_t0', 'h_t1', 'h_t2', 'h_t3', 'h_t4', 'h_sw'] + sorted(set(g.vars.values()))
+    ram = ['h_t0', 'h_t1', 'h_t2', 'h_t3', 'h_t4', 'h_sw'] + sorted(set(g.vars.values()) | g.extra_vars)
     assert len(ram) * 2 <= 128, len(ram)
     varinc = hdr + [f'{v} equ 0x{0xDF80 + 2 * k:04X}' for k, v in enumerate(ram)]
     (out.parent / f'h{stage}_vars.inc').write_text('\n'.join(varinc) + '\n')

@@ -323,6 +323,104 @@ es_adir:
         ld (ix+ES_VY+3),a
         ret
 
+; es_adirv(IX, A = dir, HL = velocity): exact sin64[d]*V/100 (16.16, C truncation) for a run-time velocity
+adv_v   equ 0xEC24                ; shares aim_dx (es_aim only)
+es_adirv:
+        ld (ix+ES_MOV),1
+        ld (adv_v),hl
+        push af
+        call adv_one
+        ld hl,(m32_r)
+        ld (ix+ES_VX),l
+        ld (ix+ES_VX+1),h
+        ld hl,(m32_r+2)
+        ld (ix+ES_VX+2),l
+        ld (ix+ES_VX+3),h
+        pop af
+        add a,16
+        call adv_one
+        ld hl,(m32_r)
+        ld (ix+ES_VY),l
+        ld (ix+ES_VY+1),h
+        ld hl,(m32_r+2)
+        ld (ix+ES_VY+2),l
+        ld (ix+ES_VY+3),h
+        ret
+adv_one:
+        and 63
+        push af                 ; sign = dir >= 32
+        and 31
+        cp 16
+        jp nz,adv_tab
+        ld hl,0                 ; sin = 65536: product = V << 16
+        ld (m32_a),hl
+        ld hl,(adv_v)
+        ld (m32_a+2),hl
+        jp adv_div
+adv_tab:
+        add a,a
+        ld e,a
+        ld d,0
+        ld hl,adv_sin
+        add hl,de
+        ld a,(hl)
+        inc hl
+        ld h,(hl)
+        ld l,a
+        push hl
+        ld hl,(adv_v)
+        ld (m32_b),hl
+        ld hl,0
+        ld (m32_b+2),hl
+        pop hl
+        call mul_u16_u32
+        ld hl,(m32_r)
+        ld (m32_a),hl
+        ld hl,(m32_r+2)
+        ld (m32_a+2),hl
+adv_div:
+        ld de,100
+        call div_u32_u16
+        pop af
+        cp 32
+        ret c
+        ld hl,(m32_r)           ; negate the 32-bit result
+        ld a,l
+        cpl
+        ld l,a
+        ld a,h
+        cpl
+        ld h,a
+        ld de,1
+        add hl,de
+        ld (m32_r),hl
+        ld hl,(m32_r+2)
+        ld a,l
+        cpl
+        ld l,a
+        ld a,h
+        cpl
+        ld h,a
+        ld de,0
+        adc hl,de
+        ld (m32_r+2),hl
+        ret
+adv_sin: dw 0,6424,12785,19024,25080,30893,36410,41576,46341,50660,54491,57798,60547,62714,64277,65220
+         dw 0,65220,64277,62714,60547,57798,54491,50660,46341,41576,36410,30893,25080,19024,12785,6424
+
+; aim_k = HL * 65536 / 100 (run-time velocity, C truncation, HL >= 0)
+aimk_set:
+        ld (m32_a+2),hl
+        ld hl,0
+        ld (m32_a),hl
+        ld de,100
+        call div_u32_u16
+        ld hl,(m32_r)
+        ld (aim_k),hl
+        ld hl,(m32_r+2)
+        ld (aim_k+2),hl
+        ret
+
 ; es_aim(IX, tx=HL, ty=DE, k=(aim_k) u32 = vel*65536/100)
 aim_k   equ 0xEC20
 aim_dx  equ 0xEC24

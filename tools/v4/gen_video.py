@@ -11,11 +11,12 @@ import fix23_assets as A
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'src' / 'v4' / 'gen'
 ST = int(sys.argv[1]) if len(sys.argv) > 1 else 1
-COLS = {1: 504, 2: 856, 3: 514, 4: 525, 5: 424, 6: 34}[ST]
-f = f'gen_stage{ST}.c'
-lut = A.arr(f, f'stage{ST}_tile_lut')
-mp = A.arr(f, f'stage{ST}_map_rom')
-stiles = A.tiles(f, f'stage{ST}_tile_data')
+COLS = {1: 504, 2: 856, 3: 514, 4: 525, 5: 424, 6: 34, 7: 34}[ST]
+MS = 1 if ST == 7 else ST          # 7 = ending: black playfield, ending sprite set (spr7)
+f = f'gen_stage{MS}.c'
+lut = A.arr(f, f'stage{MS}_tile_lut')
+mp = A.arr(f, f'stage{MS}_map_rom') if ST != 7 else [0] * (COLS * 22)
+stiles = A.tiles(f, f'stage{MS}_tile_data')
 hud = A.tiles('gen_hud.c', 'hud_tile_data')
 HUD_TEMPLATE, HUD_DIGIT0, STONE0, HUD_BLACK, STAR_TILES = 0, 30, 40, 76, 77
 
@@ -52,7 +53,7 @@ def dec8(pat, col):
     return out
 
 
-attr = A.arr(f, f'stage{ST}_attr')
+attr = A.arr(f, f'stage{MS}_attr')
 mother_t = A.tiles('gen_mother.c', 'mother_tile_data')
 mother_m = [A.arr('gen_mother.c', f'mother_map{v}') for v in range(5)]
 EMPTY = [[0] * 8 for _ in range(8)]
@@ -255,7 +256,12 @@ if ST == 1:
     hull_info['approx'] = [getattr(x, 'approx', 0) for x in (SB, SC, SD, SE)]
 
 # ------------------------------------------------------------------ sprites
-td, pcs, gfx, index = A.sprites(ST if ST <= 6 else 1)
+td, pcs, gfx, index = A.sprites(ST)
+items = [(td, pcs, g) for g in gfx]
+if ST == 5:     # AREA-5 sentinel forms (chr 180 / 429) come from their own sets (FIX23 put_gfx: spr8 / spr9)
+    for c, n in ((180, 8), (429, 9)):
+        t8, p8, g8, _ = A.sprites(n)
+        index[c] = len(items); items.append((t8, p8, g8[0]))
 cells = {}       # (pattern32, colors16) -> id
 cell_list = []
 chr_cells = []   # per gfx: list of (dx, dy, cellid, cc)
@@ -293,8 +299,8 @@ def mk16(px, ox, oy, sel):
 
 
 layer2_pixels = 0
-for gi, g in enumerate(gfx):
-    px = A.render_chr(td, pcs, g)
+for gi, (tdx, pcx, g) in enumerate(items):
+    px = A.render_chr(tdx, pcx, g)
     # black (colour 1) only shows on the black playfield as nothing: drop it so sprites need fewer layers
     px = {k: v for k, v in px.items() if v != 1}
     out = []

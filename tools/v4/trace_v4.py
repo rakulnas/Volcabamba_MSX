@@ -16,7 +16,8 @@ def build(stage=1, inv=1, inmode=0, fast=0):
     code = out / 'code.bin'
     mapn = (len((GEN / f'stage{stage}_map.bin').read_bytes()) + 0x3FFF) // 0x4000
     hebi = 4 + mapn
-    mf = GEN / f'h{stage}_banks.txt'
+    ck = 56 if stage >= 5 else stage
+    mf = GEN / f'h{ck}_banks.txt'
     letters = mf.read_text().strip() if mf.exists() and stage >= 3 else 'A'
     first = hebi + (1 if stage == 3 else 0)
     codeq = ['--equ', 'BANK_CODEA=1'] + [x for i, k in enumerate(letters[1:]) for x in ('--equ', f'BANK_CODE{k}={first + i}')]
@@ -30,7 +31,7 @@ def build(stage=1, inv=1, inmode=0, fast=0):
             sys.exit(r.stdout + r.stderr)
     extra = []
     for k in letters[1:]:
-        asm(f'gen/h{stage}_bank{k.lower()}', out / f'code{k}.bin', out / f'{k.lower()}.sym')
+        asm(f'gen/h{ck}_bank{k.lower()}', out / f'code{k}.bin', out / f'{k.lower()}.sym')
         extra.append((out / f'code{k}.bin').read_bytes()[0x4000:])
     asm(f'module_s{stage}', code, out / 'lt.sym')
     cb = code.read_bytes()
