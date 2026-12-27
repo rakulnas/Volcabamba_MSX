@@ -79,7 +79,7 @@ class TileSet:
         self.hud_template = [self.name(0, hud[HUD_TEMPLATE + x]) for x in range(30)]
         self.hud_digits = [self.name(0, hud[HUD_DIGIT0 + d]) for d in range(10)]
         self.stones = [self.name(2, hud[STONE0 + k]) for k in range(3)]
-        if ST == 1:
+        if ST in (1, 6):          # AREA-1 starfield; AREA-6 boss phase stars (draw_vertical_background)
             self.stars = [[self.name(z, hud[STAR_TILES + k]) for k in range(24)] for z in range(3)]
         else:                                # starfield is AREA-1 only
             self.stars = [[0] * 24 for z in range(3)]
@@ -110,9 +110,16 @@ class TileSet:
                 # full: reuse the closest existing tile (pixel-colour mismatches)
                 self.approx = getattr(self, 'approx', 0) + 1
                 want = dec8(*key)
-                best = min(self.zones[z].items(), key=lambda kv: sum(a != b for a, b in zip(dec8(*kv[0]), want)))
+                best = min([kv for kv in self.zones[z].items() if kv[0][0] != 'anim'], key=lambda kv: sum(a != b for a, b in zip(dec8(*kv[0]), want)))
                 return best[1]
             self.zones[z][key] = len(self.zones[z]); self.pat[z].append(key[0]); self.col[z].append(key[1])
+        return self.zones[z][key]
+
+    def anim_slot(self, z, i):
+        key = ('anim', i)
+        if key not in self.zones[z]:
+            p_, c_ = enc8(tile_of_id(i))
+            self.zones[z][key] = len(self.zones[z]); self.pat[z].append(p_); self.col[z].append(c_)
         return self.zones[z][key]
 
     def names_for(self, c0, c1):
@@ -121,7 +128,7 @@ class TileSet:
             z = zone_of_row(r)
             for c in range(c0, c1):
                 i = mp[c * 22 + r]
-                n = self.name(z, tile_of_id(i), 'map')
+                n = self.anim_slot(z, i) if i in ANIM else self.name(z, tile_of_id(i), 'map')
                 out[r * (c1 - c0) + (c - c0)] = n
                 if i < len(attr) and attr[i] >= 3:
                     self.hip[z][n] = 1
@@ -141,16 +148,32 @@ class TileSet:
         (OUT / f's{ST}{tag}_hip.bin').write_bytes(b''.join(bytes(h) for h in self.hip))
 
 
+# animated map tiles (FIX23 map_attr_word): AREA-3 ids >= 830 + {0,3,6,3}[anim16/4]; AREA-4 ids >= 850 + 10
+ANIM_TH = {3: 830, 4: 850}.get(ST)
+ANIM_FR = {3: (0, 3, 6), 4: (0, 10)}.get(ST)
+ANIM = {i for i in mp if i >= ANIM_TH} if ANIM_TH else set()
 # set A: the whole stage (pokes recorded from the PC oracle: gen/sN_pokes.txt = row id)
 SA = TileSet()
 pk = OUT / f's{ST}_pokes.txt'
 poked = sorted({tuple(map(int, l.split())) for l in pk.read_text().split('\n') if l.strip()}) if pk.exists() else []
+# AREA-5/6 vertical background (plane B in FIX23): 23 tiles drawn into empty cells, table per zone
+BG = ST in (5, 6)
+if BG:
+    bgt = A.tiles('gen_background.c', 'background_tile_data')
+    bgm = A.arr('gen_background.c', 'background_map')
+    bgz = bytearray()
+    for z in range(3):
+        nm = [SA.name(z, bgt[k & 0x7FF]) if (k & 0x7FF) else 0 for k in range(len(bgt))]
+        bgz += bytes(nm[bgm[i] & 0x7FF] if (bgm[i] & 0x7FF) < len(bgt) else 0 for i in range(704))
+anim_pairs = sorted({(zone_of_row(r), mp[c * 22 + r]) for c in range(COLS) for r in range(22) if mp[c * 22 + r] in ANIM})
+for z, i in anim_pairs: SA.anim_slot(z, i)
 cnts = []
 for z in range(3):
     cnt = Counter()
     for r in range(22):
         if zone_of_row(r) != z: continue
-        for c in range(COLS): cnt[enc8(tile_of_id(mp[c * 22 + r]))] += 1
+        for c in range(COLS):
+            if mp[c * 22 + r] not in ANIM: cnt[enc8(tile_of_id(mp[c * 22 + r]))] += 1
     for (r, i) in poked:        # poked tiles in the zones where the PC put them
         if zone_of_row(r) == z: cnt[enc8(tile_of_id(i))] += 40
     cnts.append(cnt)
@@ -197,7 +220,7 @@ for (r, i) in poked:            # other zones: exact while there is room, else t
         elif len(SA.zones[z]) < caps[z]: zlut[z * 1024 + i] = SA.name(z, tile_of_id(i), 'poke')
         else:
             d = dec8(*key)
-            best = min(SA.zones[z].items(), key=lambda kv: sum(a != b for a, b in zip(dec8(*kv[0]), d)))
+            best = min([kv for kv in SA.zones[z].items() if kv[0][0] != 'anim'], key=lambda kv: sum(a != b for a, b in zip(dec8(*kv[0]), d)))
             zlut[z * 1024 + i] = best[1]
 if ST == 7:   # ending screens baked into tiles: 5 x 22 rows x 32 names -> s7_endimg.bin
     from PIL import Image
@@ -378,6 +401,9 @@ ccol = b''.join(c for p, c in cell_list)
 (OUT / f's{ST}_chr2g.bin').write_bytes(bytes(chr2g))
 (OUT / f's{ST}_gtab.bin').write_bytes(bytes(gtab))
 (OUT / f's{ST}_gent.bin').write_bytes(bytes(ent))
+if BG:
+    assert len(cpat) <= 0x3700, len(cpat)
+    cpat = cpat + b'\0' * (0x3700 - len(cpat)) + bytes(bgz)
 (OUT / f's{ST}_cpat.bin').write_bytes(cpat)
 (OUT / f's{ST}_ccol.bin').write_bytes(ccol)
 
@@ -421,5 +447,15 @@ def vid_blob():
 n1 = b''.join(names[r * COLS:(r + 1) * COLS] for r in range(11))
 n2 = b''.join(names[r * COLS:(r + 1) * COLS] for r in range(11, 22))
 assert len(n2) <= 0x3000
-(OUT / f's{ST}_n1bank.bin').write_bytes(n1)
+at = bytearray()
+if anim_pairs:
+    at += bytes([len(anim_pairs), len(ANIM_FR)])
+    for z, i in anim_pairs:
+        at += bytes([z, SA.zones[z][('anim', i)]])
+        for f in ANIM_FR:
+            p_, c_ = enc8(tile_of_id(i + f)); at += p_ + c_
+else:
+    at += bytes([0, 0])
+assert len(n1) <= 0x3000 and len(at) <= 0x1000
+(OUT / f's{ST}_n1bank.bin').write_bytes(n1 + b'\0' * (0x3000 - len(n1)) + bytes(at))
 (OUT / f's{ST}_n2bank.bin').write_bytes(n2 + b'\0' * (0x3000 - len(n2)) + bytes(zlut))

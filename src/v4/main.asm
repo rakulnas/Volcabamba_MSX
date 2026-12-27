@@ -4,6 +4,7 @@
 ; reached through a RAM trampoline (page 1 switch).
 ; =============================================================================
         include "ram.inc"
+        include "gen/h56_vars.inc"     ; AREA-5/6 statics (boss count for the stage-6 star phase)
         include "gen/rom_map.inc"
 
 ; ---- BIOS
@@ -1010,6 +1011,9 @@ stage_video:
         ld b,a
         ld c,1
         call vreg
+        ld a,0xFF
+        ld (r_animf),a
+        ld (r_bgoff),a
         call stage_desc         ; banks / pointers / HUD names of the current stage
         ld a,(r_bvid)
         ld (0x7000),a
@@ -1263,9 +1267,201 @@ ssb_e:  ld a,(hl)
 render:
         call r_calc_adj
         call r_names
+        call r_anim
         call r_stars
         call r_hud
         jp r_sprites
+
+; ---- AREA-5/6 vertical background (FIX23 plane B, draw_vertical_background) in the empty cells
+; state: 0xFF none, 0xFE stage-6 star phase (plane cleared, stars), else row offset background_offset/8
+r_bgoff equ 0xE0CF
+BG_BUF  equ 0xC300              ; 32 names (AREA-1 star bookkeeping is unused in stages 5/6)
+bg_state:
+        ld a,(v_stage)
+        cp 5
+        ld a,0xFF
+        ret c
+        ld a,(v_stage)
+        cp 6
+        jp nz,bs_off
+        ld hl,(h56_v_stage56_boss_count)
+        dec hl
+        ld a,h
+        or l
+        jp nz,bs_off
+        ld hl,(v_stage6_timer)
+        ld de,18
+        call scmp_main
+        ld a,0xFE
+        ret nc
+bs_off: ld hl,(v_background_offset)
+        srl h
+        rr l
+        srl h
+        rr l
+        srl h
+        rr l
+        ld a,l
+        ret
+; background names of playfield row rd_row -> BG_BUF (cpat bank 0xB700: 3 zones x 22 rows x 32)
+bg_row:
+        push hl
+        ld a,(r_bgoff)
+        ld b,a
+        ld a,(rd_row)
+        add a,44
+        sub b
+bgr_m:  cp 22
+        jp c,bgr_ok
+        sub 22
+        jp bgr_m
+bgr_ok: ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl               ; src*32
+        ld a,(rd_row)
+        inc a
+        rrca
+        rrca
+        rrca
+        and 3                   ; zone
+        ld de,704
+bgr_z:  or a
+        jp z,bgr_zd
+        add hl,de
+        dec a
+        jp bgr_z
+bgr_zd: ld de,0xB700
+        add hl,de
+        ld a,(r_bcpat)
+        ld (0x7000),a
+        ld de,BG_BUF
+        ld bc,32
+        ldir
+        ld a,(rd_row)
+        cp 11
+        ld a,(r_bn1)
+        jp c,bgr_b
+        ld a,(r_bn2)
+bgr_b:  ld (0x7000),a
+        pop hl
+        ret
+scmp_main:
+        ld a,h
+        xor d
+        jp m,scm_d
+        or a
+        sbc hl,de
+        add hl,de
+        ret
+scm_d:  ld a,h
+        rla
+        ret
+
+; ---- animated map tiles (FIX23 map_attr_word): patterns of the exclusive slots are rewritten
+; table in the n1 bank at 0xB000: count, frames, count x (zone, slot, frames x (8 pattern + 8 colour))
+r_animf equ 0xE0CE
+ra3_tab: db 0,1,2,1
+r_anim:
+        ld a,(v_stage)
+        cp 3
+        jp z,ra_3
+        cp 4
+        ret nz
+        ld a,(v_boss_mode)      ; AREA-4: +10 when map_anim8 >= 4 or boss_mode >= 2
+        cp 2
+        ld a,1
+        jp nc,ra_go
+        ld a,(v_map_anim8)
+        cp 4
+        ld a,0
+        jp c,ra_go
+        inc a
+        jp ra_go
+ra_3:   ld a,(v_map_anim16)     ; AREA-3: {0,3,6,3}[map_anim16 / 4]
+        rrca
+        rrca
+        and 3
+        ld e,a
+        ld d,0
+        ld hl,ra3_tab
+        add hl,de
+        ld a,(hl)
+ra_go:  ld hl,r_animf
+        cp (hl)
+        ret z
+        ld (hl),a
+        ld c,a                  ; frame
+        ld a,(r_bn1)
+        ld (0x7000),a
+        ld ix,0xB000
+        ld b,(ix+0)
+        ld a,b
+        or a
+        jp z,ra_end
+        ld e,(ix+1)             ; frames
+        inc ix
+        inc ix
+ra_l:   push bc
+        push de
+        ; source = entry + 2 + frame*16
+        ld a,c
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        add a,2
+        ld e,a
+        ld d,0
+        push ix
+        pop hl
+        add hl,de
+        push hl
+        ; dest pattern = zone*0x800 + slot*8
+        ld l,(ix+1)
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld a,(ix+0)
+        add a,a
+        add a,a
+        add a,a
+        add a,h
+        ld h,a
+        pop de
+        push hl
+        ld bc,8
+        call vcopy              ; pattern ; HL = source + 8
+        ex de,hl
+        pop hl
+        ld a,h
+        add a,0x20              ; colour table = VR_COL + same offset
+        ld h,a
+        ld bc,8
+        call vcopy
+        pop de
+        pop bc
+        ; next entry: 2 + frames*16
+        ld a,e
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        add a,2
+        ld l,a
+        ld h,0
+        push de
+        ex de,hl
+        add ix,de
+        pop de
+        djnz ra_l
+ra_end: ld a,(v_data_bank)
+        ld (0x7000),a
+        ret
 
 ; ---- smooth scroll offset (presentation only, like FIX23 scrollMode): s = scroll_sub*8/scroll_speed
 r_calc_adj:
@@ -1475,6 +1671,10 @@ r_names:
         or a
         sbc hl,de
         jp nz,rn_go
+        call bg_state
+        ld hl,r_bgoff
+        cp (hl)
+        jp nz,rn_go
         ld a,(v_hull_req)
         ld b,a
         ld a,(r_hreq)
@@ -1499,6 +1699,10 @@ r_names:
         cp b
         ret z
 rn_go:
+        push bc
+        call bg_state
+        ld (r_bgoff),a
+        pop bc
         ld a,(v_hull_req)
         ld (r_hreq),a
         ld hl,(v_hull_x0)
@@ -1575,9 +1779,26 @@ rn_row:
         ld a,(rd_row)
         cp b
         jp c,rn_hullrow
+        ld a,(r_bgoff)
+        cp 0xFE
+        jp c,rn_bgrow
         ld hl,(rd_src)
         ld bc,0x2098
         otir
+        jp rn_next
+rn_bgrow:
+        call bg_row
+        ld hl,(rd_src)
+        ld de,BG_BUF
+        ld b,32
+rn_bgl: ld a,(hl)
+        or a
+        jp nz,rn_bgo
+        ld a,(de)
+rn_bgo: out (0x98),a
+        inc hl
+        inc de
+        djnz rn_bgl
         jp rn_next
 rn_hullrow:
         call hull_row
@@ -1853,7 +2074,17 @@ star_col_tab: db 2,2,1,0,2,0,1,2,0,0,1,2,2,0,2,2,1,0   ; 7 -> 0, 8 -> 1, else 2
 r_stars:
         ld a,(v_stage)
         cp 1
+        jp z,rst_go
+        cp 6
         ret nz
+        ld a,(r_bgoff)
+        cp 0xFE
+        ret nz
+        ld hl,(v_stage6_timer)  ; stars only once stage6_timer > 64
+        ld de,65
+        call scmp_main
+        ret c
+rst_go:
         ld c,0                  ; star index = playfield row
         ld a,(r_fast)
         or a
