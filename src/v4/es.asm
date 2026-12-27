@@ -193,6 +193,7 @@ ess_common:
         push hl
         push de
         call tc_addr
+        call bp_inval
         ld (hl),0
         inc h                   ; ES_AC
         ld (hl),1
@@ -227,6 +228,7 @@ es_kill:
         push hl
         push de
         call tc_addr
+        call bp_inval
         ld (hl),0
         call grp_recalc
         inc h
@@ -244,6 +246,7 @@ es_type:
         call tcode
         push af
         call tc_addr
+        call bp_inval
         pop af
         ld (hl),a
         ld e,a
@@ -474,13 +477,47 @@ es_find:
         ld a,140
         sub l
         ld b,a                  ; count
+esf_grp:
+        ; group OR (superset) for index L
+        ld e,l
+        ld a,l
+        rrca
+        rrca
+        rrca
+        and 0x1F
+        add a,ES_GRP AND 0xFF
+        ld l,a
+        ld h,ES_GRP/256
+        ld a,(hl)
+        ld l,e
         ld h,ES_TC/256
-esf_loop:
+        and c
+        jp nz,esf_slots
+        ld a,l
+        and 7
+        neg
+        add a,8
+        cp b
+        jp nc,esf_none
+        ld d,a
+        ld a,b
+        sub d
+        ld b,a
+        ld a,l
+        add a,d
+        ld l,a
+        jp esf_grp
+esf_slots:
         ld a,(hl)
         and c
         jp nz,esf_found
         inc l
-        djnz esf_loop
+        dec b
+        jp z,esf_none
+        ld a,l
+        and 7
+        jp z,esf_grp
+        jp esf_slots
 esf_none:
         ld hl,0xFFFF
         pop bc
@@ -584,9 +621,226 @@ es_check:
         ld (hb2_r),hl
         ld hl,(hb_b)
         ld (hb2_b),hl
+        IF FAST
+        ld a,(v_sweep)
+        or a
+        jp z,esc_nosw
+        xor a
+        ld (v_sweep),a
+        ; extend the box back over the previous tick: l/r by -vx, t/b by -vy
+        ld e,(ix+ES_VX+2)
+        ld d,(ix+ES_VX+3)
+        bit 7,d
+        ld hl,(hb2_l)
+        jp nz,esc_sxn
+        or a
+        sbc hl,de
+        ld (hb2_l),hl
+        jp esc_sy
+esc_sxn:
+        ld hl,(hb2_r)
+        or a
+        sbc hl,de
+        ld (hb2_r),hl
+esc_sy: ld e,(ix+ES_VY+2)
+        ld d,(ix+ES_VY+3)
+        bit 7,d
+        ld hl,(hb2_t)
+        jp nz,esc_syn
+        or a
+        sbc hl,de
+        ld (hb2_t),hl
+        jp esc_nosw
+esc_syn:
+        ld hl,(hb2_b)
+        or a
+        sbc hl,de
+        ld (hb2_b),hl
+esc_nosw:
+        ENDIF
         push ix
         pop hl
         ld (hb_self),hl
+        call tc_addr
+        ld a,l
+        ld (bp_self),a
+        ; broadphase list (exact: same records, same order, hitboxes valid until something in range moves)
+        ld a,(bp_valid)
+        or a
+        call z,bp_build
+        ld a,(bp_n)
+        cp 0xFF
+        jp z,esc_slow
+        or a
+        jp z,esc_none
+        ld b,a
+        ld de,(es_mask)
+        call tcode
+        ld c,a
+        ; biased self box (+0x8000 -> unsigned compares)
+        ld hl,(hb2_l)
+        ld a,h
+        xor 0x80
+        ld h,a
+        ld (bp_sl),hl
+        ld hl,(hb2_r)
+        ld a,h
+        xor 0x80
+        ld h,a
+        ld (bp_sr),hl
+        ld hl,(hb2_t)
+        ld a,h
+        xor 0x80
+        ld h,a
+        ld (bp_st),hl
+        ld hl,(hb2_b)
+        ld a,h
+        xor 0x80
+        ld h,a
+        ld (bp_sb),hl
+        ; player (es 50): one pass answers its three checks (masks 224 / 16 / 8 are disjoint and
+        ; nothing between those calls moves es 50 or the records they match) -> memo per tick
+        ld hl,(hb_self)
+        ld de,ES_BASE+50*32
+        or a
+        sbc hl,de
+        jp z,bpc_p50
+        ld ix,BP_LIST
+bpc_l:
+        ld a,(ix+9)
+        and c
+        jp z,bpc_n
+        ld a,(bp_self)
+        cp (ix+8)
+        jp z,bpc_n
+        ; l < r2 : entry.l < self.r
+        ld l,(ix+0)
+        ld h,(ix+1)
+        ld de,(bp_sr)
+        or a
+        sbc hl,de
+        jp nc,bpc_n
+        ; self.l < entry.r
+        ld hl,(bp_sl)
+        ld e,(ix+2)
+        ld d,(ix+3)
+        or a
+        sbc hl,de
+        jp nc,bpc_n
+        ; entry.t < self.b
+        ld l,(ix+4)
+        ld h,(ix+5)
+        ld de,(bp_sb)
+        or a
+        sbc hl,de
+        jp nc,bpc_n
+        ; self.t < entry.b
+        ld hl,(bp_st)
+        ld e,(ix+6)
+        ld d,(ix+7)
+        or a
+        sbc hl,de
+        jp nc,bpc_n
+        ld l,(ix+8)
+        ld h,0
+        pop ix
+        ret
+bpc_n:  ld de,10
+        add ix,de
+        djnz bpc_l
+esc_none:
+        ld hl,0xFFFF
+        pop ix
+        ret
+bpc_p50:
+        ld a,(v_tickc)
+        ld hl,m50_tag
+        cp (hl)
+        jp z,bpm_ans
+        ld (hl),a
+        ld a,0xFF
+        ld (m50_224),a
+        ld (m50_16),a
+        ld (m50_8),a
+        ld ix,BP_LIST
+bpm_l:  ld a,(ix+9)
+        and 0xF8
+        jp z,bpm_n
+        ld a,(bp_self)
+        cp (ix+8)
+        jp z,bpm_n
+        ld l,(ix+0)
+        ld h,(ix+1)
+        ld de,(bp_sr)
+        or a
+        sbc hl,de
+        jp nc,bpm_n
+        ld hl,(bp_sl)
+        ld e,(ix+2)
+        ld d,(ix+3)
+        or a
+        sbc hl,de
+        jp nc,bpm_n
+        ld l,(ix+4)
+        ld h,(ix+5)
+        ld de,(bp_sb)
+        or a
+        sbc hl,de
+        jp nc,bpm_n
+        ld hl,(bp_st)
+        ld e,(ix+6)
+        ld d,(ix+7)
+        or a
+        sbc hl,de
+        jp nc,bpm_n
+        ; overlapping: first match per class
+        ld a,(ix+9)
+        and 0xE0
+        jp z,bpm_c16
+        ld a,(m50_224)
+        cp 0xFF
+        jp nz,bpm_c16
+        ld a,(ix+8)
+        ld (m50_224),a
+bpm_c16:
+        ld a,(ix+9)
+        and 16
+        jp z,bpm_c8
+        ld a,(m50_16)
+        cp 0xFF
+        jp nz,bpm_c8
+        ld a,(ix+8)
+        ld (m50_16),a
+bpm_c8: ld a,(ix+9)
+        and 8
+        jp z,bpm_n
+        ld a,(m50_8)
+        cp 0xFF
+        jp nz,bpm_n
+        ld a,(ix+8)
+        ld (m50_8),a
+bpm_n:  ld de,10
+        add ix,de
+        dec b
+        jp nz,bpm_l
+bpm_ans:
+        ; C = mask code
+        ld a,c
+        and 0xE0
+        ld a,(m50_224)
+        jp nz,bpm_r
+        ld a,c
+        and 16
+        ld a,(m50_16)
+        jp nz,bpm_r
+        ld a,(m50_8)
+bpm_r:  cp 0xFF
+        jp z,esc_none
+        ld l,a
+        ld h,0
+        pop ix
+        ret
+esc_slow:
         ld de,(es_mask)
         call tcode
         ld (es_mask),a
@@ -601,6 +855,160 @@ es_check:
         ld hl,0xFFFF
         pop ix
         ret
+
+; bp_inval: L = physical index ; drop the broadphase list if the record is in a checked range (keeps HL, DE)
+bp_inval:
+        IF FAST
+        ret                     ; MSX2 fast variant: the list lives for the whole tick
+        ENDIF
+        ld a,l
+        cp 20
+        jp c,bpi_y
+        cp 100
+        ret c
+        cp 140
+        ret nc
+bpi_y:  xor a
+        ld (bp_valid),a
+        ret
+
+; bp_build: list of typed records 0..19 / 100..139 with biased hitboxes (preserves hb2_*, hb_self)
+BP_LIST equ 0xF0E0              ; F0E0-F26F (ISR copy F060-F0DF, stack F270-F37F)
+BP_MAX  equ 40
+bp_n    equ 0xC2EE
+bp_valid equ 0xC2EF
+bp_self equ 0xC2F0
+bp_sl   equ 0xC2F1
+bp_sr   equ 0xC2F3
+bp_st   equ 0xC2F5
+bp_sb   equ 0xC2F7
+bp_build:
+        push bc
+        ld a,1
+        ld (bp_valid),a
+        xor a
+        ld (bp_n),a
+        ld iy,BP_LIST           ; write pointer (IY is clobbered by es_def: kept in RAM)
+        ld (bp_wp),iy
+        ld c,0
+        ld b,20
+        call bpb_range
+        ld c,100
+        ld b,40
+        call bpb_range
+        pop bc
+        ret
+bp_wp   equ 0xC2F9
+v_tickc equ 0xC2FB              ; incremented every game tick
+m50_tag equ 0xC2FC
+m50_224 equ 0xC2FD
+m50_16  equ 0xC2FE
+m50_8   equ 0xC2FF
+v_sweep equ 0xC27E
+bpb_range:
+bpb_l:  ld l,c
+        ld h,ES_TC/256
+        ld a,(hl)
+        or a
+        jp z,bpb_n
+        ld e,a                  ; code
+        ld a,(bp_n)
+        cp BP_MAX
+        jp nc,bpb_over
+        inc a
+        ld (bp_n),a
+        push bc
+        push de
+        ld l,c
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,ES_BASE
+        add hl,de
+        push hl
+        pop ix
+        ; inline hitbox (cached def) written biased (+0x8000) straight into the list
+        ld l,(ix+ES_DEF)
+        ld h,(ix+ES_DEF+1)
+        push hl
+        pop iy
+        ld hl,(bp_wp)
+        ; l = x + ox ; r = l + hw
+        ld e,(ix+ES_X+2)
+        ld d,(ix+ES_X+3)
+        ld a,(iy+3)
+        ld c,a
+        rla
+        sbc a,a
+        ld b,a
+        ex de,hl
+        add hl,bc               ; l
+        ex de,hl
+        ld (hl),e
+        inc hl
+        ld a,d
+        xor 0x80
+        ld (hl),a
+        inc hl
+        ld c,(iy+5)
+        ld b,(iy+6)
+        ex de,hl
+        add hl,bc               ; r
+        ex de,hl
+        ld (hl),e
+        inc hl
+        ld a,d
+        xor 0x80
+        ld (hl),a
+        inc hl
+        ld e,(ix+ES_Y+2)
+        ld d,(ix+ES_Y+3)
+        ld a,(iy+4)
+        ld c,a
+        rla
+        sbc a,a
+        ld b,a
+        ex de,hl
+        add hl,bc               ; t
+        ex de,hl
+        ld (hl),e
+        inc hl
+        ld a,d
+        xor 0x80
+        ld (hl),a
+        inc hl
+        ld c,(iy+7)
+        ld b,(iy+8)
+        ex de,hl
+        add hl,bc               ; b
+        ex de,hl
+        ld (hl),e
+        inc hl
+        ld a,d
+        xor 0x80
+        ld (hl),a
+        inc hl
+        pop de
+        pop bc
+        ld (hl),c               ; idx
+        inc hl
+        ld (hl),e               ; code
+        inc hl
+        ld (bp_wp),hl
+bpb_n:  inc c
+        dec b
+        jp nz,bpb_l
+        ret
+bpb_over:
+        ld a,0xFF
+        ld (bp_n),a
+        pop hl                  ; drop return into bp_build's second range call? (keep simple: finish)
+        push hl
+        ret
+
 esc_found:
         ld h,0
         pop ix
@@ -727,6 +1135,8 @@ escs_miss:
 
 ; es_draw: move, animate, countdown flags, area kill
 es_draw:
+        xor a
+        ld (bp_valid),a
         ld hl,ES_AC
 esd_scan:
         ld a,(hl)
@@ -753,51 +1163,79 @@ esd_rec:
         ld a,(ix+ES_MOV)
         or a
         jp z,esd_still
-        ; x += vx
-        ld l,(ix+ES_X)
-        ld h,(ix+ES_X+1)
-        ld e,(ix+ES_VX)
-        ld d,(ix+ES_VX+1)
-        add hl,de
-        ld (ix+ES_X),l
-        ld (ix+ES_X+1),h
-        ld l,(ix+ES_X+2)
-        ld h,(ix+ES_X+3)
-        ld e,(ix+ES_VX+2)
-        ld d,(ix+ES_VX+3)
-        adc hl,de
-        ld (ix+ES_X+2),l
-        ld (ix+ES_X+3),h
-        ; y += vy
-        ld l,(ix+ES_Y)
-        ld h,(ix+ES_Y+1)
-        ld e,(ix+ES_VY)
-        ld d,(ix+ES_VY+1)
-        add hl,de
-        ld (ix+ES_Y),l
-        ld (ix+ES_Y+1),h
-        ld l,(ix+ES_Y+2)
-        ld h,(ix+ES_Y+3)
-        ld e,(ix+ES_VY+2)
-        ld d,(ix+ES_VY+3)
-        adc hl,de
-        ld (ix+ES_Y+2),l
-        ld (ix+ES_Y+3),h
-        ; vy += gy
-        ld l,(ix+ES_VY)
-        ld h,(ix+ES_VY+1)
-        ld e,(ix+ES_GY)
-        ld d,(ix+ES_GY+1)
-        add hl,de
-        ld (ix+ES_VY),l
-        ld (ix+ES_VY+1),h
-        ld l,(ix+ES_VY+2)
-        ld h,(ix+ES_VY+3)
-        ld e,(ix+ES_GY+2)
-        ld d,(ix+ES_GY+3)
-        adc hl,de
-        ld (ix+ES_VY+2),l
-        ld (ix+ES_VY+3),h
+        ; x += vx ; y += vy ; vy += gy  (32-bit, byte pointers: record is X,Y,VX,VY,GY)
+        push ix
+        pop hl                  ; HL = &x
+        ld d,h
+        ld e,l
+        ld a,e
+        add a,ES_VX
+        ld e,a
+        jp nc,esd_m0
+        inc d                   ; DE = &vx
+esd_m0: ld a,(de)
+        add a,(hl)
+        ld (hl),a
+        inc hl
+        inc de
+        ld a,(de)
+        adc a,(hl)
+        ld (hl),a
+        inc hl
+        inc de
+        ld a,(de)
+        adc a,(hl)
+        ld (hl),a
+        inc hl
+        inc de
+        ld a,(de)
+        adc a,(hl)
+        ld (hl),a
+        inc hl
+        inc de                  ; HL = &y, DE = &vy
+        ld a,(de)
+        add a,(hl)
+        ld (hl),a
+        inc hl
+        inc de
+        ld a,(de)
+        adc a,(hl)
+        ld (hl),a
+        inc hl
+        inc de
+        ld a,(de)
+        adc a,(hl)
+        ld (hl),a
+        inc hl
+        inc de
+        ld a,(de)
+        adc a,(hl)
+        ld (hl),a
+        inc de                  ; DE = &gy ; vy (DE-4)
+        ex de,hl                ; HL = &gy, DE = &y+3
+        ld a,e
+        add a,ES_VY-ES_Y-3
+        ld e,a
+        jp nc,esd_m1
+        inc d                   ; DE = &vy
+esd_m1: ld a,(de)
+        add a,(hl)
+        ld (de),a
+        inc hl
+        inc de
+        ld a,(de)
+        adc a,(hl)
+        ld (de),a
+        inc hl
+        inc de
+        ld a,(de)
+        adc a,(hl)
+        ld (de),a
+        inc hl
+        inc de
+        ld a,(de)
+        adc a,(hl)
+        ld (de),a
 esd_still:
         ; animation (chr < 2200 with wait)
         ld l,(ix+ES_CHR)
@@ -806,7 +1244,10 @@ esd_still:
         or a
         sbc hl,de
         jp nc,esd_noanim
-        call es_def
+        ld l,(ix+ES_DEF)
+        ld h,(ix+ES_DEF+1)
+        push hl
+        pop iy
         ld a,(iy+0)              ; wait
         or a
         jp z,esd_noanim

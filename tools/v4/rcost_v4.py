@@ -19,10 +19,10 @@ debug set_bp 0x{S[l]:04X} {{$::on && [debug read memory 0x4000] == 0x41}} {{
 tcl = 'set throttle off\nset ::on 0\n' + '\n'.join(parts) + f'''
 after time 9 {{ keymatrixdown 8 0x01 }}
 after time 12 {{ set ::on 1 }}
-after time 20 {{ set f [open {out} w]; foreach k [array names ::n] {{ puts $f "$k $::n($k) [expr {{int($::s($k)/max(1,$::n($k))*3579545)}}]" }}; close $f; exit }}
+after time 15 {{ set f [open {out} w]; foreach k [array names ::n] {{ puts $f "$k $::n($k) [expr {{int($::s($k)/($::n($k)+0.000001)*3579545)}}]" }}; close $f; exit }}
 '''
 (td / 't.tcl').write_text(tcl)
 subprocess.run(['timeout', '280', 'xvfb-run', '-a', 'openmsx', '-machine', 'C-BIOS_MSX2', '-cart', str(ROOT / 'out' / 'VOLCABAMBA_MSX_V4.rom'),
-                '-romtype', 'ASCII16', '-script', str(td / 't.tcl')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                '-romtype', 'ASCII16', '-script', str(td / 't.tcl')], stdout=open("/tmp/rc.log","w"), stderr=subprocess.STDOUT)
 for l in out.read_text().splitlines():
     k, n, c = l.split(); print(f'{k:14s} calls {n:5s} avg {c:>7s} cycles')

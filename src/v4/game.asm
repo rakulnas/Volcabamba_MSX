@@ -4,7 +4,10 @@
 ; =============================================================================
 
 game_tick:
+        ld hl,v_tickc
+        inc (hl)
         xor a
+        ld (bp_valid),a
         ld (v_npoke),a
         ld (v_ncopy),a
         ld (v_hull_req),a

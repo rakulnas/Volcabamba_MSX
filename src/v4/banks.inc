@@ -13,3 +13,5 @@ BANK_HULLB      equ 11      ; set B (intro) names + hull grids + priority
 BANK_HULLCDE    equ 12      ; sets C,D,E (downed mothership)
 BANK_TILES1     equ 13      ; tile patterns/colours sets B,C,D
 BANK_TILES2     equ 14      ; set E
+BANK_LOGICF     equ 15      ; MSX2 (Z80) fast logic variant
+BANK_DATAF      equ 16

@@ -35,7 +35,10 @@ for bk, files in spec.items():
         inc.append(f'T_{key.upper()} equ 0x{a:04X}')
         inc.append(f'T_{key.upper()}_N equ {n}')
 (GEN / 's1_sets.inc').write_text('\n'.join(inc) + '\n')
-run('pasmo', '--bin', 'logic_bank.asm', '/tmp/v4_logic.bin', '/tmp/v4_logic.sym', cwd=V4)
+run('pasmo', '--equ', 'FAST=0', '--bin', 'logic_bank.asm', '/tmp/v4_logic.bin', '/tmp/v4_logic.sym', cwd=V4)
+run('pasmo', '--equ', 'FAST=1', '--bin', 'logic_bank.asm', '/tmp/v4_logicf.bin', '/tmp/v4_logicf.sym', cwd=V4)
+lgf = Path('/tmp/v4_logicf.bin').read_bytes()
+assert len(lgf) == 0x8000
 run('pasmo', '--bin', 'main.asm', '/tmp/v4_main.bin', '/tmp/v4_main.sym', cwd=V4)
 lg = Path('/tmp/v4_logic.bin').read_bytes(); mn = Path('/tmp/v4_main.bin').read_bytes()
 assert len(lg) == 0x8000 and len(mn) == 0x8000, (len(lg), len(mn))
@@ -52,9 +55,10 @@ banks = [mn[:0x4000], lg[:0x4000], lg[0x4000:],
          bank(mapb[:0x4000]), bank(mapb[0x4000:]),
          bank(names + b'\0' * pad + zl), mn[0x4000:],
          bank((GEN / 's1_cpat.bin').read_bytes()), bank((GEN / 's1_ccol.bin').read_bytes()),
-         bank(blobs['HULLB']), bank(blobs['HULLCDE']), bank(blobs['TILES1']), bank(blobs['TILES2'])]
+         bank(blobs['HULLB']), bank(blobs['HULLCDE']), bank(blobs['TILES1']), bank(blobs['TILES2']),
+         lgf[:0x4000], lgf[0x4000:]]
 rom = b''.join(banks)
-rom += b'\xff' * (0x40000 - len(rom))
+rom += b'\xff' * (0x80000 - len(rom))
 p = OUT / 'VOLCABAMBA_MSX_V4.rom'
 p.write_bytes(rom)
 print(p, hashlib.sha256(rom).hexdigest())

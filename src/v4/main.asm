@@ -68,6 +68,8 @@ r_adj    equ 0xECEB             ; smooth-scroll pixel offset 0..7 (R18 for the p
 r_adjs   equ 0xECED
 r_rot    equ 0xECEE             ; SAT rotation start (flicker multiplex when > 8 per line)
 r_spend  equ 0xECF0
+r_fast   equ 0xECF2              ; 1 on Z80 machines (MSX2/2+): lighter presentation
+r_half   equ 0xECF3
 STATFL   equ 0xF3E7
 r_isrph  equ 0xECEC             ; line-interrupt phase
 ISR_RAM  equ 0xF060             ; H.KEYI handler copy (page 3: valid whatever bank is in page 1)
@@ -116,13 +118,26 @@ boot:
         ld bc,0x2FDF
         ld (hl),0
         ldir
-        ld a,BANK_DATA
-        ld (v_data_bank),a
         ; trampoline to RAM
         ld hl,tramp_src
         ld de,TRAMP
         ld bc,tramp_end-tramp_src
         ldir
+        ; logic variant: turboR (R800) runs the exact PC logic, Z80 machines the fast one
+        ld a,(0x002D)
+        cp 3
+        ld a,BANK_LOGIC
+        ld b,BANK_DATA
+        jp nc,bt_exact
+        ld a,1
+        ld (r_fast),a
+        ld a,BANK_LOGICF
+        ld b,BANK_DATAF
+bt_exact:
+        ld (TRAMP+1),a
+        ld a,b
+        ld (v_data_bank),a
+        ld (0x7000),a
         ld a,(RG9SAV)
         and 2
         ld (r_pal),a
@@ -136,7 +151,7 @@ boot:
         ld a,0x82
         call 0x0180             ; CHGCPU: R800 DRAM
 no_r800:
-        ei
+        call im2_on
 game_start:
         ld hl,0x4003            ; new_game
         call logic_call
@@ -152,12 +167,16 @@ main_loop:
         call r_pokes            ; pokes are per tick: never skipped
         call pace               ; wait for the tick deadline (returns at once when late)
         ; frame skip: if late and the previous tick was drawn, skip drawing this one
+        ld a,(r_fast)
+        inc a
+        ld b,a                  ; max consecutive skips: 1 (R800) / 2 (Z80)
         ld a,(r_skip)
-        or a
-        jp nz,ml_draw
+        cp b
+        jp nc,ml_draw
         call late_check
         jp nc,ml_draw
-        ld a,1
+        ld a,(r_skip)
+        inc a
         ld (r_skip),a
         jp ml_paced
 ml_draw:
@@ -194,10 +213,6 @@ isr_install:
         ld de,ISR_RAM
         ld bc,isr_end-isr_src
         ldir
-        ld a,0xC3
-        ld (H_KEYI),a
-        ld hl,ISR_RAM
-        ld (H_KEYI+1),hl
         xor a
         ld (r_isrph),a
         ld (r_adj),a
@@ -213,8 +228,33 @@ isr_install:
         ei
         ret
 
+; im2_on: own interrupt handler (IM 2, vector at 0xD8FF): no BIOS ISR cost; JIFFY / STATFL kept by us
+im2_on:
+        di
+        ld hl,ISR_RAM
+        ld (0xD8FF),hl
+        ld a,0xD8
+        ld i,a
+        im 2
+        ei
+        ret
+
 isr_src:
-        ld a,1                  ; read S#1 (clears FH)
+        push af
+        push bc
+        push hl
+        in a,(0x99)             ; S#0 (clears the frame flag)
+        ld b,a
+        rlca
+        jp nc,isr_notv-isr_src+ISR_RAM
+        ld (STATFL),a           ; (rotated) status: bit 6 -> bit 7 ... keep raw below
+        ld a,b
+        ld (STATFL),a
+        ld hl,(JIFFY)
+        inc hl
+        ld (JIFFY),hl
+isr_notv:
+        ld a,1                  ; S#1 (clears the line flag)
         out (0x99),a
         ld a,0x8F
         out (0x99),a
@@ -225,12 +265,11 @@ isr_src:
         ld a,0x8F
         out (0x99),a
         bit 0,b
-        ret z                   ; not a line interrupt
+        jp z,isr_out-isr_src+ISR_RAM
         ld a,(r_isrph)
         xor 1
         ld (r_isrph),a
         jp z,isr_bottom-isr_src+ISR_RAM
-        ; top split (line 7): playfield offset, next split at line 183
         ld a,(r_adj)
         out (0x99),a
         ld a,0x80+18
@@ -239,9 +278,9 @@ isr_src:
         out (0x99),a
         ld a,0x80+19
         out (0x99),a
-        ret
+        jp isr_out-isr_src+ISR_RAM
 isr_bottom:
-        xor a                   ; stones row and HUD: no offset ; next split at line 7
+        xor a
         out (0x99),a
         ld a,0x80+18
         out (0x99),a
@@ -249,8 +288,16 @@ isr_bottom:
         out (0x99),a
         ld a,0x80+19
         out (0x99),a
-        ret
+isr_out:
+        pop hl
+        pop bc
+        pop af
+        ei
+        reti
 isr_end:
+        IF isr_end-isr_src > 0x80
+        .ERROR ISR copy too long for F060-F0DF
+        ENDIF
 
 ; logic_call: HL = entry in the logic bank
 logic_call:
@@ -260,6 +307,8 @@ logic_call:
 tramp_src:
         ld a,BANK_LOGIC
         ld (0x6000),a
+        ld a,(v_data_bank)      ; stage logic runs in page 2: data bank must be mapped
+        ld (0x7000),a
 tr_call:
         call 0x4000
         ld a,BANK_MAIN
@@ -326,7 +375,8 @@ late_check:
 read_input:
         ld c,0
         ; keyboard row 8: bit7 right, 6 down, 5 up, 4 left, 0 space
-        ld a,(NEWKEY+8)
+        ld a,8
+        call kb_row
         cpl
         ld b,a
         bit 4,b
@@ -345,7 +395,8 @@ ri_4:   bit 0,b
         jp z,ri_5
         set 4,c
 ri_5:   ; row 5 bit 7 = Z (fire), bit 5 = X (direction)
-        ld a,(NEWKEY+5)
+        ld a,5
+        call kb_row
         cpl
         ld b,a
         bit 7,b
@@ -391,6 +442,18 @@ rj_6:   ld l,c
         ld (v_stick),hl
         ld l,e
         ld (v_dirbtn),hl
+        ret
+
+; kb_row: A = keyboard row -> A = bits (0 = pressed) via the PPI
+kb_row:
+        ld b,a
+        di
+        in a,(0xAA)
+        and 0xF0
+        or b
+        out (0xAA),a
+        in a,(0xA9)
+        ei
         ret
 
 ; =============================================================================
@@ -733,116 +796,113 @@ rca_set:
         ld (r_adj),a
         ret
 
-; anchored(L = physical index) -> carry if the original moves it with the terrain
+; anchored(L = physical index) -> carry if the original moves it with the terrain (FIX23 anchored_sprite)
+; anc_tab[type]: bit0 anchored alive, bit1 anchored dying, bit2 alive only if state < 2, bit3 alive only if param == 653
 anchored:
         ld a,l
         cp 30
         jp z,anc_y
-        cp 100
-        jp c,anc_n
-        cp 140
-        jp nc,anc_n
         sub 100
-        push hl
+        jp c,anc_n
+        cp 40
+        jp nc,anc_n
         add a,a
         ld e,a
         ld d,0
         ld hl,en_type
         add hl,de
-        ld c,(hl)
-        inc hl
-        ld b,(hl)               ; BC = type
-        ld hl,en_state-en_type
-        add hl,de
-        push de
-        ld de,en_type
-        add hl,de
-        pop de
         ld a,(hl)
         inc hl
         ld h,(hl)
-        ld l,a                  ; HL = state
-        push hl
-        ld hl,999
-        pop de                  ; DE = state
-        or a
-        sbc hl,de               ; 999 - state < 0 -> dying
-        jp nc,anc_alive
-        ld hl,anc_dead
-        jp anc_scan
-anc_alive:
-        ; 17/18: state < 2 ; 300/301: param == 653
-        ld a,b
-        or a
-        jp nz,anc_big
-        ld a,c
-        cp 17
-        jp z,anc_st2
-        cp 18
-        jp z,anc_st2
-        ld hl,anc_live
-        jp anc_scan
-anc_st2:
-        ld a,d
-        or a
-        jp nz,anc_n2
-        ld a,e
+        ld l,a                  ; type
+        ld a,h
         cp 2
-        jp c,anc_y2
-        jp anc_n2
-anc_big:
-        ld a,c
-        cp 44                   ; 300 = 0x12C, 301 = 0x12D
-        jp z,anc_par
-        cp 45
-        jp z,anc_par
-        ld hl,anc_live
-        jp anc_scan
-anc_par:
-        pop hl
+        jp nc,anc_n             ; >= 512
+        push de
+        ld bc,304
         push hl
-        ld a,l
-        sub 100
-        add a,a
-        ld e,a
-        ld d,0
-        ld hl,en_param
+        or a
+        sbc hl,bc
+        pop hl
+        pop bc                  ; BC = 2*slot
+        jp nc,anc_n
+        ld de,anc_tab
         add hl,de
+        ld d,(hl)               ; flags
+        ld hl,en_state
+        add hl,bc
+        ld a,(hl)
+        inc hl
+        ld h,(hl)
+        ld l,a                  ; state
+        ld a,h
+        or a
+        jp m,anc_alive
+        jp nz,anc_dyhi
+        ld a,l
+        cp 0xE8                 ; 1000 = 0x3E8 -> h >= 4 or h == 3 && l >= 0xE8
+anc_alive:
+        jp anc_live1
+anc_dyhi:
+        cp 4
+        jp nc,anc_dying
+        cp 3
+        jp c,anc_live1
+        ld a,l
+        cp 0xE8
+        jp nc,anc_dying
+anc_live1:
+        ; alive (state <= 999)
+        ld a,d
+        rrca
+        jp c,anc_y
+        bit 1,a                 ; bit2 (state < 2): after rrca it is bit 1
+        jp z,anc_p
+        ld a,h
+        or a
+        jp nz,anc_n
+        ld a,l
+        cp 2
+        jp c,anc_y
+        jp anc_n
+anc_p:  bit 2,a                 ; bit3 (param == 653)
+        jp z,anc_n
+        ld hl,en_param
+        add hl,bc
         ld a,(hl)
         cp 653 AND 255
-        jp nz,anc_n2
+        jp nz,anc_n
         inc hl
         ld a,(hl)
         cp 653/256
-        jp nz,anc_n2
-        jp anc_y2
-anc_scan:
-        ; list of types (words), 0xFFFF end ; BC = type
-        ld a,(hl)
-        inc hl
-        ld e,(hl)
-        inc hl
-        cp 0xFF
-        jp nz,anc_cmp
-        ld d,a
-        ld a,e
-        cp 0xFF
-        jp z,anc_n2
-        ld a,d
-anc_cmp:
-        cp c
-        jp nz,anc_scan
-        ld a,e
-        cp b
-        jp nz,anc_scan
-anc_y2: pop hl
+        jp nz,anc_n
 anc_y:  scf
         ret
-anc_n2: pop hl
+anc_dying:
+        bit 1,d
+        jp nz,anc_y
 anc_n:  or a
         ret
-anc_dead: dw 99,101,102,103,106,107,125,64,112,202,0xFFFF
-anc_live: dw 9,64,79,99,101,102,103,106,107,112,125,199,200,201,202,303,114,116,117,203,204,0xFFFF
+anc_tab:
+        db 0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0
+        db 0,4,4,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,3,0,3,3,3,0,0,3,3,0,0,0,0
+        db 3,0,1,0,1,1,0,0,0,0,0,0,0,3,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,1,1,1,3,1,1,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,8,8,0,1
 
 ; ---- tile sets: A = whole stage, B = intro (mothership launch), C/D/E = downed mothership
 ; descriptor: R4, R10, names bank, names addr(w), width(w), first col(w), hull grids(w), hip(w), versions(b), pad
@@ -1264,6 +1324,13 @@ r_stars:
         cp 1
         ret nz
         ld c,0                  ; star index = playfield row
+        ld a,(r_fast)
+        or a
+        jp z,rst_l
+        ld a,(r_half)
+        xor 1
+        ld (r_half),a
+        ld c,a                  ; Z80: even rows one frame, odd rows the next
 rst_l:
         ; row base VRAM = name + (c+1)*32 -> DE
         ld a,c
@@ -1383,7 +1450,11 @@ rst_z:  add hl,de
         ld (hl),b
 rst_next:
         inc c
-        ld a,c
+        ld a,(r_fast)
+        or a
+        jp z,rst_n1
+        inc c
+rst_n1: ld a,c
         cp 18
         jp c,rst_l
         ret
@@ -1840,7 +1911,14 @@ rs_sat:
         and 0x40
         ld a,0
         jp z,rs_r0
+        ld a,(r_fast)
+        or a
+        jp z,rs_rgo
+        ld a,(r_half)
+        or a
         ld a,(r_rot)
+        jp z,rs_r1              ; Z80: rotate every other frame (fewer colour uploads)
+rs_rgo: ld a,(r_rot)
         add a,5
 rs_rm:  cp b
         jp c,rs_r1

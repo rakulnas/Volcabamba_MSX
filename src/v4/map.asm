@@ -179,7 +179,7 @@ attr_at:
 ; view_attr(vc = HL, vr = DE) -> A ; clamps like the original (c 0..31, r 0..21)
 ; Per-tick cache: the map cannot change inside a tick (pokes apply at its end), so
 ; (c, r) -> attr is memoised with a tag that changes every tick / scroll column.
-VA_TAG  equ 0xD900              ; 22*32 tags
+VA_TAG  equ 0xD901              ; 22*32 tags (0xD8FF-0xD900: IM 2 vector of the game ROM)
 VA_VAL  equ 0xDC00              ; 22*32 attrs
 va_col  equ 0xEC98
 view_attr:

@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from trace_v4 import build
 a = sys.argv
 st, inv, inm = (int(x) for x in (a[1:4] + ['1', '1', '0'][len(a[1:4]):]))
-rom, syms = build(st, inv, inm)
+rom, syms = build(st, inv, inm, int(a[4]) if len(a) > 4 else 0)
 td = Path(tempfile.mkdtemp()); out = td / 'o.txt'
 names = ['game_tick'] + [f'gtp_{i}' for i in range(9)] + ['tick_done']
 bps = '\n'.join(f'debug set_bp 0x{syms[n]:04X} {{}} {{puts $::f "{n} [machine_info time]"}}' for n in names)

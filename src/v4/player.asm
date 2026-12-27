@@ -586,6 +586,30 @@ s113_adj:
         jp s113_hit
 ; tile probes (evaluated lazily: only their OR is used, at label_114)
 s113_probes:
+        IF FAST
+        ; MSX2 fast variant: centre probes only (exact variant: 3 or 6 probes like the original)
+        ld a,(s_o)
+        cp 1
+        jp z,s113_q1
+        cp 3
+        jp z,s113_q1
+        cp 2
+        jp z,s113_q2
+        ld bc,16
+        ld de,8
+        jp s113_probe
+s113_q1:
+        ld bc,8
+        ld de,8
+        jp s113_probe
+s113_q2:
+        ld bc,8
+        ld de,8
+        call s113_probe
+        ld bc,8
+        ld de,24
+        jp s113_probe
+        ELSE
         ld a,(s_o)
         or a
         jp nz,s113_t1
@@ -645,7 +669,25 @@ s113_t3:
         ld de,-16
         call s113_probe
         ret
+        ENDIF
 s113_hit:
+        IF FAST
+        ; MSX2 fast variant: each shot tests enemies every other tick with a box swept over both ticks
+        ld a,(s_side)
+        ld b,a
+        add a,a
+        add a,b
+        ld b,a
+        ld a,(s_i)
+        add a,b
+        ld b,a
+        ld a,(v_tickc)
+        add a,b
+        and 1
+        jp nz,s113_l114
+        ld a,1
+        ld (v_sweep),a
+        ENDIF
         ; e = es_check(n, 32 + 8)
         ld de,40
         call es_check

@@ -8,19 +8,37 @@ enemies122:
         ld hl,0
         ld (v_cur_i),hl
 e122_loop:
-        ENGET en_state
-        ld de,1
-        call scmp
-        jp c,e122_next
+        ; fast scan of en_state[] for the next slot with state >= 1
+        ld hl,(v_cur_i)
+        add hl,hl
+        ld de,en_state
+        add hl,de
+        ld a,(v_cur_i)
+        ld b,a
+e122_scan:
+        ld a,b
+        cp 40
+        ret nc
+        ld e,(hl)
+        inc hl
+        ld a,(hl)
+        inc hl
+        bit 7,a
+        jp nz,e122_skip         ; negative
+        or e
+        jp nz,e122_found        ; >= 1
+e122_skip:
+        inc b
+        jp e122_scan
+e122_found:
+        ld l,b
+        ld h,0
+        ld (v_cur_i),hl
         call enemy_update
-e122_next:
         ld hl,(v_cur_i)
         inc hl
         ld (v_cur_i),hl
-        ld a,l
-        cp 40
-        jp c,e122_loop
-        ret
+        jp e122_loop
 
 ; IX = record of slot v_cur_i ; v_cur_x / v_cur_y / v_cur_t loaded
 enemy_load:

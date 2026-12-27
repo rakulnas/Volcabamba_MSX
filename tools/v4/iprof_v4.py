@@ -7,7 +7,7 @@ from trace_v4 import build
 a = sys.argv
 st, inv, inm = (int(x) for x in (a[1:4] + ['1', '1', '0'][len(a[1:4]):]))
 top = int(a[4]) if len(a) > 4 else 40
-rom, syms = build(st, inv, inm)
+rom, syms = build(st, inv, inm, 1)
 code = rom.read_bytes()[:0x4000]
 td = Path(tempfile.mkdtemp()); out = td / 'o.txt'
 tcl = f'''set throttle off

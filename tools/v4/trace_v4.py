@@ -10,11 +10,11 @@ V4 = ROOT / 'src' / 'v4'
 GEN = V4 / 'gen'
 
 
-def build(stage=1, inv=1, inmode=0):
+def build(stage=1, inv=1, inmode=0, fast=0):
     out = Path(tempfile.gettempdir()) / 'v4lt'
     out.mkdir(exist_ok=True)
     code = out / 'code.bin'
-    r = subprocess.run(['pasmo', '--equ', f'INV={inv}', '--equ', f'INMODE={inmode}', '--equ', f'TEST_STAGE={stage}', '--bin', 'logic_test.asm', str(code), str(out / 'lt.sym')], cwd=V4,
+    r = subprocess.run(['pasmo', '--equ', f'INV={inv}', '--equ', f'INMODE={inmode}', '--equ', f'TEST_STAGE={stage}', '--equ', f'FAST={fast}', '--bin', 'logic_test.asm', str(code), str(out / 'lt.sym')], cwd=V4,
                        capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stdout + r.stderr)

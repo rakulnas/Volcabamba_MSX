@@ -18,8 +18,6 @@ v_ticks equ 0xEC9A
         include "game.asm"
         include "player.asm"
         include "enemies.asm"
-        include "stage1.asm"
-        include "s1_enemies.asm"
         include "init.asm"
         include "gen/stages.inc"
 lg_end:
@@ -30,6 +28,9 @@ lg_end:
 ; ---- data bank (page 2)
         include "gen/chrdef.inc"
         include "gen/adir.inc"
+; ---- stage-specific logic lives in page 2 with the data (page-2 switches always restore the data bank)
+        include "stage1.asm"
+        include "s1_enemies.asm"
 lgd_end:
         IF lgd_end > 0xC000
         .ERROR data bank overflow
