@@ -141,6 +141,11 @@ boot:
         ldir
         ; logic variant: turboR (R800) runs the exact PC logic, Z80 machines the fast one
         ld a,(0x002D)
+        or a
+        jp nz,bt_v2
+        inc a
+        ld (r_msx1),a           ; MSX1: TMS9918 (SCREEN 2, sprite mode 1, no scroll register)
+bt_v2:  ld a,(0x002D)
         cp 3
         ld a,BANK_LOGIC
         jp nc,bt_exact
@@ -155,6 +160,13 @@ bt_exact:
         ld a,(RG9SAV)
         and 2
         ld (r_pal),a
+        ld a,(r_msx1)
+        or a
+        jp z,bt_pal
+        ld a,(0x002B)           ; MSX1: BIOS interrupt frequency bit (1 = 50 Hz)
+        and 0x80
+        ld (r_pal),a
+bt_pal:
         ld hl,39600
         ld (v_hiscore),hl
         call video_init
@@ -496,7 +508,7 @@ fe_show:
         ld a,0xFF
         ld (r_set),a            ; playfield must be fully redrawn later
         ld hl,VR_SAT
-        ld a,216
+        call sat_end
         ld bc,1
         call vfill
         ld hl,VR_PGEN
@@ -596,7 +608,7 @@ area_card:
 
 black_screen:
         ld hl,VR_SAT
-        ld a,216
+        call sat_end
         ld bc,1
         call vfill
         ld hl,VR_NAME
@@ -665,7 +677,18 @@ gos_yes:
 ; playfield band shifted left by r_adj pixels with R18 (V9938 set-adjust)
 isr_install:
         di
-        ld hl,isr_src
+        ld a,(r_msx1)
+        or a
+        jp z,isi_v2
+        ld hl,isr1_src          ; MSX1: frame interrupt only
+        ld de,ISR_RAM
+        ld bc,isr1_end-isr1_src
+        ldir
+        xor a
+        ld (r_adj),a
+        ei
+        ret
+isi_v2: ld hl,isr_src
         ld de,ISR_RAM
         ld bc,isr_end-isr_src
         ldir
@@ -754,6 +777,20 @@ isr_end:
         IF isr_end-isr_src > 0x80
         .ERROR ISR copy too long for F060-F0DF
         ENDIF
+
+isr1_src:
+        push af
+        push hl
+        in a,(0x99)
+        ld (STATFL),a
+        ld hl,(JIFFY)
+        inc hl
+        ld (JIFFY),hl
+        pop hl
+        pop af
+        ei
+        reti
+isr1_end:
 
 ; logic_call: HL = entry in the logic bank
 logic_call:
@@ -939,6 +976,26 @@ vc_l:   ld a,(hl)
         jp nz,vc_l
         ret
 
+; A = SAT terminator: 216 (V99x8 sprite mode 2) / 208 (TMS9918)
+sat_end:
+        ld a,(r_msx1)
+        or a
+        ld a,216
+        ret z
+        ld a,208
+        ret
+
+; B bytes (HL) -> port C: otir on the V99x8; on the TMS9918 at least 29 T-states per write
+vout:   ld a,(r_msx1)
+        or a
+        jp nz,vo_s
+        otir
+        ret
+vo_s:   outi
+        nop
+        jp nz,vo_s
+        ret
+
 ; fill BC bytes of VRAM HL with A
 vfill:
         push af
@@ -954,7 +1011,13 @@ vf_l:   ld a,d
 
 ; write VDP register C = B
 vreg:
-        di
+        ld a,(r_msx1)
+        or a
+        jp z,vreg_w
+        ld a,c                  ; TMS9918 decodes 3 register bits: never write R8+
+        cp 8
+        ret nc
+vreg_w: di
         ld a,b
         out (0x99),a
         ld a,c
@@ -970,9 +1033,23 @@ video_init:
         ld (BAKCLR),a
         ld a,15
         ld (FORCLR),a
+        ld a,(r_msx1)
+        or a
         ld a,4
-        call CHGMOD
+        jp z,vi_m
+        ld a,2                  ; SCREEN 2 = same tile layout as SCREEN 4
+vi_m:   call CHGMOD
         di
+        ld a,(r_msx1)
+        or a
+        jp z,vi_v2
+        ld b,0x3C               ; SAT 0x1E00
+        ld c,5
+        call vreg
+        ld b,7                  ; sprite patterns 0x3800
+        ld c,6
+        call vreg
+vi_v2:
         ; 16x16 sprites, no magnification
         ld a,(RG1SAV)
         or 2
@@ -985,6 +1062,9 @@ video_init:
         ld c,7
         call vreg
         ; palette (MSX colours of the original)
+        ld a,(r_msx1)
+        or a
+        ret nz
         ld b,0
         ld c,16
         call vreg
@@ -1056,7 +1136,7 @@ st_l:   out (0x98),a
         djnz st_l
         ; sprites: terminator, cache reset
         ld hl,VR_SAT
-        ld a,216
+        call sat_end
         ld bc,1
         call vfill
         ld hl,CELL_SLOT
@@ -1364,6 +1444,7 @@ scm_d:  ld a,h
 ; ---- animated map tiles (FIX23 map_attr_word): patterns of the exclusive slots are rewritten
 ; table in the n1 bank at 0xB000: count, frames, count x (zone, slot, frames x (8 pattern + 8 colour))
 r_animf equ 0xE0CE
+r_msx1  equ 0xE0D0              ; 1 = MSX1 (TMS9918)
 ra3_tab: db 0,1,2,1
 r_anim:
         ld a,(v_stage)
@@ -1489,6 +1570,11 @@ rca_e:  ld a,b
         and 7
         ld (r_adjs),a
 rca_set:
+        ld a,(r_msx1)
+        or a
+        jp z,rca_v2
+        xor a                   ; MSX1: no set-adjust register, 8-px steps
+rca_v2:
         ld a,(r_adjs)
         ld (r_adj),a
         ret
@@ -1631,7 +1717,12 @@ SD_VER  equ 13
 
 ; A = set wanted now
 pick_set:
-        ld a,(v_hull_req)
+        ld a,(r_msx1)
+        or a
+        jp z,ps_v2
+        xor a                   ; MSX1: 16 KB VRAM, the stage set only (no mothership tile sets)
+        ret
+ps_v2:  ld a,(v_hull_req)
         or a
         ret z
         ld a,(v_hull_prio)
@@ -1784,7 +1875,7 @@ rn_row:
         jp c,rn_bgrow
         ld hl,(rd_src)
         ld bc,0x2098
-        otir
+        call vout
         jp rn_next
 rn_bgrow:
         call bg_row
@@ -2669,6 +2760,8 @@ rs_sat:
         ; rotation: when the VDP reported a 9th sprite on a line, rotate the SAT order every frame
         ld a,(r_nspr)
         ld b,a
+        or a
+        jp z,rs_r0              ; nothing to rotate (MSX1: the 5th-sprite flag can be stale)
         ld a,(STATFL)
         and 0x40
         ld a,0
@@ -2713,6 +2806,9 @@ rs_r0:  ld (r_rot),a
         add hl,de
         ld (r_spend),hl
         ; pass 3: SAT
+        ld a,(r_msx1)
+        or a
+        jp nz,rs_sat1
         ld hl,VR_SAT
         call vwr
         ld a,(r_nspr)
@@ -2810,6 +2906,48 @@ rs_end:
         ld a,(v_data_bank)
         ld (0x7000),a
         ret
+
+; MSX1 (sprite mode 1): one colour per sprite (dominant line colour of the cell, ccol bank 0xBE00),
+; second-layer (CC) cells are dropped
+rs_sat1:
+        ld a,(r_bccol)
+        ld (0x7000),a
+        ld hl,VR_SAT
+        call vwr
+        ld a,(r_nspr)
+        or a
+        jp z,rs1_t
+        ld b,a
+        call spl_first
+rs1_l:  ld a,(iy+2)
+        or a
+        jp nz,rs1_n
+        ld a,(iy+5)
+        dec a
+        out (0x98),a
+        ld c,0
+        ld a,(iy+3)
+        bit 7,(iy+4)
+        jp z,rs1_x
+        add a,32
+        ld c,0x80
+rs1_x:  out (0x98),a
+        ld a,(iy+6)
+        add a,a
+        add a,a
+        out (0x98),a
+        ld l,(iy+0)
+        ld h,(iy+1)
+        ld de,0xBE00
+        add hl,de
+        ld a,(hl)
+        or c
+        out (0x98),a
+rs1_n:  call spl_next
+        djnz rs1_l
+rs1_t:  ld a,208                ; TMS9918 SAT terminator
+        out (0x98),a
+        jp rs_end
 
 ; IY = first entry in SAT order ; spl_next: advance with wrap (preserves BC)
 spl_first:
@@ -3077,14 +3215,18 @@ cs_noold:
         ld de,0x8000
         add hl,de
         ld bc,0x2098
-        otir
+        call vout
         ; the V9938 address counter carries into R14 when slot 63 ends at 0x4000: reset it
+        ld a,(r_msx1)
+        or a
+        jp nz,cs_nor14
         di
         xor a
         out (0x99),a
         ld a,0x8E
         out (0x99),a
         ei
+cs_nor14:
         ld a,(r_hand)
 cs_mark:
         push af
