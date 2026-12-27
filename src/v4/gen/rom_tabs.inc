@@ -18,6 +18,9 @@ stage_rom_tab:
         db 81,79,80,82,83
         dw 34
         db 0
+        db 99,97,98,100,101
+        dw 34
+        db 0
 stage_data_tab:
         db 12,13
         db 24,25
@@ -25,4 +28,5 @@ stage_data_tab:
         db 49,50
         db 66,67
         db 84,85
-card_tab: db 99,100,101,102,103,104
+        db 102,103
+card_tab: db 118,119,120,121,122,123

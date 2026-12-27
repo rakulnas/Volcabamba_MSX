@@ -48,7 +48,8 @@ if __name__ == '__main__':
     mach = sys.argv[3] if len(sys.argv) > 3 else 'C-BIOS_MSX2'
     fire = float(sys.argv[4]) if len(sys.argv) > 4 else 9.0
     td = Path(tempfile.mkdtemp())
-    cmds = [f'after time {fire} {{ keymatrixdown 8 0x01 }}']
+    import os
+    cmds = [f'after time {fire} {{ keymatrixdown 8 0x01 }}'] + [c for c in os.environ.get('V4_TCL', '').split(';;') if c]
     for t in times:
         f = td / f'v{t}.bin'
         cmds.append(f'after time {t} {{ set f [open {f} wb]; puts -nonewline $f [debug read_block VRAM 0 0x20000]; '

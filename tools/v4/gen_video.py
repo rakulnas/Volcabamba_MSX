@@ -199,6 +199,44 @@ for (r, i) in poked:            # other zones: exact while there is room, else t
             d = dec8(*key)
             best = min(SA.zones[z].items(), key=lambda kv: sum(a != b for a, b in zip(dec8(*kv[0]), d)))
             zlut[z * 1024 + i] = best[1]
+if ST == 7:   # ending screens baked into tiles: 5 x 22 rows x 32 names -> s7_endimg.bin
+    from PIL import Image
+    t7, p7, g7, i7 = A.sprites(7)
+    MSXRGB = [(0,0,0),(0,0,0),(33,200,66),(94,220,120),(84,85,237),(125,118,252),(212,82,77),(66,235,245),
+              (252,85,84),(255,121,120),(212,193,84),(230,206,128),(33,176,59),(201,91,186),(204,204,204),(255,255,255)]
+    def canvas(): return {}
+    def put(cv, g, x, y):
+        sx, sy = (x >> 1) - 32, (y >> 1) - 24 - 8
+        for (px_, py_), c in A.render_chr(t7, p7, g7[i7[g]]).items():
+            cv[(sx + px_, sy + py_)] = c
+    def box(cv, x0, y0, x1, y1, c):
+        for yy in range((y0 >> 1) - 32, (y1 >> 1) - 32):
+            for xx in range((x0 >> 1) - 32, (x1 >> 1) - 32):
+                cv[(xx, yy)] = c
+    def prompt(cv):
+        im = Image.open(ROOT / 'reference' / 'original_full' / 'g_msx.bmp').convert('RGB').crop((0, 288, 224, 304))
+        for yy in range(8):
+            for xx in range(112):
+                rgb = im.getpixel((xx * 2, yy * 2))
+                if rgb == (0, 0, 0): continue
+                c = min(range(2, 16), key=lambda k: sum((a - b) ** 2 for a, b in zip(MSXRGB[k], rgb)))
+                cv[(72 + xx, 152 + yy)] = c
+    imgs = []
+    cv = canvas(); put(cv, 2108, 200, 112); put(cv, 2109, 216, 208); put(cv, 2110, 120, 304); imgs.append(cv)
+    cv = canvas(); put(cv, 2111, 304, 144); imgs.append(cv)
+    cv = canvas(); put(cv, 2112, 304, 144); imgs.append(cv)
+    cv = canvas(); box(cv, 160, 120, 480, 328, 14); put(cv, 2114, 176, 256); put(cv, 2113, 192, 184); base4 = dict(cv)
+    prompt(cv); imgs.append(cv); imgs.append(base4)
+    blob = bytearray()
+    for cv in imgs:
+        for r in range(22):
+            z = zone_of_row(r)
+            for c in range(32):
+                tile = [[cv.get((c * 8 + x, r * 8 + y), 0) for x in range(8)] for y in range(8)]
+                blob.append(SA.name(z, tile, 'ending'))
+    for z in range(3):     # bonus digits on rows 6 / 12 / 18 (zones 0 / 1 / 2)
+        blob += bytes(SA.name(z, hud[HUD_DIGIT0 + d]) for d in range(10))
+    (OUT / 's7_endimg.bin').write_bytes(bytes(blob))
 SA.write('a')
 (OUT / f's{ST}_names.bin').write_bytes(bytes(names))
 (OUT / f's{ST}_zlut.bin').write_bytes(bytes(zlut))

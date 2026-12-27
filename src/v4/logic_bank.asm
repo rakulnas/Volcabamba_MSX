@@ -12,6 +12,12 @@ v_ticks equ 0xEC9A
         jp player_init          ; 4009
         jp continue_game        ; 400C
         jp stage_restart        ; 400F
+        jp STG_JT+0             ; 4012 ending (stage-7 module): tally init
+        jp STG_JT+3             ; 4015 tally tick
+        jp STG_JT+6             ; 4018 ship init
+        jp STG_JT+9             ; 401B ship tick
+        jp STG_JT+12            ; 401E final screen tick
+        jp STG_JT+15            ; 4021 final screen init
 
         include "math.asm"
         include "es.asm"

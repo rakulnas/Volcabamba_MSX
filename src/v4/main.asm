@@ -235,12 +235,242 @@ stage_cleared:
         call logic_call
         jp stage_start
 
-; ending card (Earth) until fire, then the title (the animated ending comes with stage 6)
+; ---- ending (FIX23 ending.inc, labels 678..694): logic in the stage-7 module, screens baked into tiles
+e_t     equ 0xDF86
+e_done  equ 0xDF94
+en_cur  equ 0xDF96              ; image shown
+en_tk   equ 0xDF98
+en_buf  equ 0xDF9A              ; 6 names
 ending:
+        call black_screen
+        ld b,31
+        call wait_frames
+        ld hl,7
+        ld (v_stage),hl
+        call set_stage_bank
+        call stage_video
+        ld hl,0x4012            ; tally init
+        call logic_call
+        xor a
+        call end_img
+        call en_sync
+en1_l:  ld hl,0x4015
+        call logic_call
+        call end_digs
+        call r_hud
+        call r_sprites
+        call pace
+        ld a,(e_done)
+        or a
+        jp z,en1_l
+        ; the ship leaves the planet
+        call black_screen
+        ld b,16
+        call wait_frames
+        call stage_video
+        ld hl,0x4018
+        call logic_call
+        ld a,1
+        call end_img
+        call en_sync
+en2_l:  ld hl,0x401B
+        call logic_call
+        ld hl,(e_t)             ; frame of t = e_t - 1: (t % 24) <= 21 -> 2111 else 2112
+        dec hl
+        ld c,24
+        call udiv16_8_main
+        cp 22
+        ld a,1
+        jp c,en2_f
+        inc a
+en2_f:  ld hl,en_cur
+        cp (hl)
+        call nz,end_img
+        call r_hud
+        call r_sprites
+        call pace40
+        ld a,(e_done)
+        or a
+        jp z,en2_l
+        ; Earth card, then the final screen until a button
+        call black_screen
+        ld b,16
+        call wait_frames
         ld a,CARD_EARTH
         call fe_show_bank
-        call wait_fire
+        ld b,50
+        call wait_frames
+        call stage_video
+        ld hl,0x4021
+        call logic_call
+        call r_sprites
+        ld a,3
+        call end_img
+        call r_hud
+en4_rel:
+        halt
+        call read_input
+        ld a,(v_stick)
+        and 16
+        jp nz,en4_rel
+        xor a
+        ld (en_tk),a
+        call en_sync
+en4_l:  ld hl,0x401E
+        call logic_call
+        ld a,(en_tk)
+        inc a
+        ld (en_tk),a
+        and 31
+        cp 16
+        ld a,3
+        jp c,en4_f
+        inc a
+en4_f:  ld hl,en_cur
+        cp (hl)
+        call nz,end_img
+        call r_hud
+        call pace
+        call read_input
+        ld a,(v_stick)
+        and 16
+        jp z,en4_l
+        call black_screen
+        ld b,8
+        call wait_frames
         jp game_start
+
+en_sync:
+        ld hl,(JIFFY)
+        ld (r_jiffy),hl
+        xor a
+        ld (r_seq),a
+        ret
+
+; A = image 0..4 -> name rows 1..22
+end_img:
+        ld (en_cur),a
+        ld l,a
+        ld h,0
+        ld de,704
+        call mul_main
+        ld de,0x8000
+        add hl,de
+        ex de,hl
+        ld a,BANK_ENDIMG
+        ld (0x7000),a
+        ld hl,VR_NAME+32
+        ld bc,704
+        call vcopy
+        ld a,(v_data_bank)
+        ld (0x7000),a
+        ret
+
+; bonus values (thousands) as 6 digits at columns 13..18 of rows 6 / 12 / 18
+end_digs:
+        ld ix,0xDF80            ; e_b0, e_b1, e_b2
+        ld hl,VR_NAME+6*32+13
+        ld de,0x8000+5*704
+        call en_dig1
+        ld ix,0xDF82
+        ld hl,VR_NAME+12*32+13
+        ld de,0x8000+5*704+10
+        call en_dig1
+        ld ix,0xDF84
+        ld hl,VR_NAME+18*32+13
+        ld de,0x8000+5*704+20
+en_dig1:
+        push hl
+        ld a,BANK_ENDIMG
+        ld (0x7000),a
+        ld l,(ix+0)
+        ld h,(ix+1)
+        ld c,10
+        call udiv16_8_main      ; HL = value / 10, A = units
+        push hl
+        call en_dname
+        ld (en_buf+2),a
+        pop hl
+        call udiv16_8_main
+        push hl
+        call en_dname
+        ld (en_buf+1),a
+        pop hl
+        ld a,l                  ; hundreds (< 10)
+        call en_dname
+        ld (en_buf),a
+        xor a
+        call en_dname
+        ld (en_buf+3),a
+        ld (en_buf+4),a
+        ld (en_buf+5),a
+        ld a,(v_data_bank)
+        ld (0x7000),a
+        pop hl
+        push de
+        ld de,en_buf
+        ld bc,6
+        call vcopy
+        pop de
+        ret
+; A = digit -> A = name (digit table at DE, bank mapped)
+en_dname:
+        push hl
+        ld l,a
+        ld h,0
+        add hl,de
+        ld a,(hl)
+        pop hl
+        ret
+
+; HL = HL / C, A = HL % C
+udiv16_8_main:
+        push bc
+        xor a
+        ld b,16
+ud8m_l: add hl,hl
+        rla
+        jp c,ud8m_s
+        cp c
+        jp c,ud8m_n
+ud8m_s: sub c
+        inc l
+ud8m_n: djnz ud8m_l
+        pop bc
+        ret
+
+; HL = HL * DE (low 16 bits)
+mul_main:
+        ld b,h
+        ld c,l
+        ld hl,0
+        ld a,16
+mm_l:   add hl,hl
+        ex de,hl
+        add hl,hl
+        ex de,hl
+        jp nc,mm_n
+        add hl,bc
+mm_n:   dec a
+        jp nz,mm_l
+        ret
+
+; 25 Hz pacing (40 ms): NTSC 2,3,2,3,2 frames ; PAL 2
+pace40:
+        ld a,(r_pal)
+        or a
+        ld c,2
+        jp nz,pace_wait
+        ld a,(r_seq)
+        inc a
+        cp 5
+        jp c,p40_n
+        xor a
+p40_n:  ld (r_seq),a
+        and 1
+        add a,2
+        ld c,a
+        jp pace_wait
 
 ; ---- front-end screens: card banks hold [7 x (addr,len)] + data (zones, names)
 fe_dst: dw 0x0000,0x0800,0x1000,0x2000,0x2800,0x3000,0x1800
