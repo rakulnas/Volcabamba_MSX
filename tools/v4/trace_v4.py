@@ -14,11 +14,25 @@ def build(stage=1, inv=1, inmode=0, fast=0):
     out = Path(tempfile.gettempdir()) / 'v4lt'
     out.mkdir(exist_ok=True)
     code = out / 'code.bin'
-    (V4 / 'stage_sel.inc').write_text(f'        include "module_s{stage}.asm"\n')
-    r = subprocess.run(['pasmo', '--equ', f'INV={inv}', '--equ', f'INMODE={inmode}', '--equ', f'TEST_STAGE={stage}', '--equ', f'FAST={fast}', '--bin', 'logic_test.asm', str(code), str(out / 'lt.sym')], cwd=V4,
-                       capture_output=True, text=True)
-    if r.returncode:
-        sys.exit(r.stdout + r.stderr)
+    mapn = (len((GEN / f'stage{stage}_map.bin').read_bytes()) + 0x3FFF) // 0x4000
+    hebi = 4 + mapn
+    mf = GEN / f'h{stage}_banks.txt'
+    letters = mf.read_text().strip() if mf.exists() and stage >= 3 else 'A'
+    first = hebi + (1 if stage == 3 else 0)
+    codeq = ['--equ', 'BANK_CODEA=1'] + [x for i, k in enumerate(letters[1:]) for x in ('--equ', f'BANK_CODE{k}={first + i}')]
+    def asm(unit, dst, sym):
+        (V4 / 'stage_sel.inc').write_text(f'        include "{unit}.asm"\n')
+        r = subprocess.run(['pasmo', '--equ', f'BANK_HEBI={hebi}'] + codeq + [
+                            '--equ', f'INV={inv}', '--equ', f'INMODE={inmode}', '--equ', f'TEST_STAGE={stage}', '--equ', f'FAST={fast}',
+                            '--bin', 'logic_test.asm', str(dst), str(sym)], cwd=V4, capture_output=True, text=True)
+        (V4 / 'stage_sel.inc').write_text('        include "module_s1.asm"\n')
+        if r.returncode:
+            sys.exit(r.stdout + r.stderr)
+    extra = []
+    for k in letters[1:]:
+        asm(f'gen/h{stage}_bank{k.lower()}', out / f'code{k}.bin', out / f'{k.lower()}.sym')
+        extra.append((out / f'code{k}.bin').read_bytes()[0x4000:])
+    asm(f'module_s{stage}', code, out / 'lt.sym')
     cb = code.read_bytes()
     assert len(cb) == 0x8000, len(cb)
     banks = [cb[:0x4000], cb[0x4000:]]
@@ -28,6 +42,9 @@ def build(stage=1, inv=1, inmode=0, fast=0):
     banks.append(pad((GEN / f'stage{stage}_script.bin').read_bytes()))
     banks.append(pad((GEN / f'stage{stage}_attr.bin').read_bytes()))
     banks.append(pad((GEN / f'stage{stage}_map.bin').read_bytes()))
+    if stage == 3:
+        banks.append(pad((GEN / 's3_hebi.bin').read_bytes()))
+    banks += extra
     rom = b''.join(banks)
     rom += b'\xff' * (0x20000 - len(rom))
     p = out / 'lt.rom'

@@ -123,10 +123,29 @@ stage_init:
         ld (v_script_bank),a
         ld a,(STG_PARAMS+8)
         call set_bank2
-        ld hl,0x8000
+        ld hl,0x8000            ; pack the 1024 attrs into nibbles
         ld de,ATTR_TAB
-        ld bc,1024
-        ldir
+        ld bc,512
+ia_pack:
+        ld a,(hl)
+        inc hl
+        push bc
+        ld c,a
+        ld a,(hl)
+        inc hl
+        rlca
+        rlca
+        rlca
+        rlca
+        or c
+        pop bc
+        ld (de),a
+        inc de
+        dec bc
+        ld a,b
+        or c
+        jp nz,ia_pack
         ld a,(v_data_bank)
-        jp set_bank2
+        call set_bank2
+        jp STG_RESET
 

@@ -1,3 +1,4 @@
+#include <stdlib.h>
 /* Host oracle: runs the FIX23 gameplay (HSP transliteration) headless and dumps per-tick state. */
 #include <stdio.h>
 #include <genesis.h>
@@ -26,13 +27,18 @@ int main(int argc,char**argv){
             stick = pat[(t>>5)&15] | (((t&4)==0)?16:0);
             dirbtn = ((t&255)==100)?1:0;
         }
-        game_tick(); apply_pokes();
+        game_tick();
+        if(getenv("POKEDUMP")){ static FILE*pf=0; if(!pf)pf=fopen(getenv("POKEDUMP"),"a"); for(int k=0;k<npoke;k++) fprintf(pf,"%d %d\n",pokeq[k].row,pokeq[k].id); fflush(pf); }
+        if(getenv("POKES")){ static unsigned char seen[600][22]; static int nu=0; for(int k=0;k<npoke;k++){ if(!seen[pokeq[k].col][pokeq[k].row]){seen[pokeq[k].col][pokeq[k].row]=1;nu++;} } if(npoke) fprintf(stderr,"P %d %d %d\n",t,nu,npoke); }
+        apply_pokes();
         printf("T %d g %d %d %d %d %d %d %d %d %d %d %d %d %d %d %ld",t,scroll_col,scroll_sub,pl_x,pl_y,pl_state,shot_dir,shot_cool,boss_mode,boss_timer,boss_death_t,script_pos,anim8,script_tick4,intro_t,(long)score);
         for(i=0;i<40;i++) if(en_state[i]) printf(" E%d:%d:%d:%d:%d:%d",i,en_state[i],en_type[i],en_hp[i],en_param[i],en_score[i]);
         for(i=0;i<ES_MAX;i++) if(es[i].active) printf(" S%d:%08x:%08x:%08x:%08x:%d:%d:%d:%d",i,(unsigned)es[i].x,(unsigned)es[i].y,(unsigned)es[i].vx,(unsigned)es[i].vy,es[i].chr,es[i].type,es[i].flag,es[i].anim);
         printf("\n");
+        if(getenv("MAPT") && atoi(getenv("MAPT"))==t){ int c,r; for(r=0;r<22;r++){printf("M%02d",r);for(c=0;c<34;c++)printf(" %d",map_id(scroll_col+c,r));printf("\n");} }
         if(stage_clear>0){printf("CLEAR %d\n",t);break;}
         if(pl_state>=1070){printf("GAMEOVER %d\n",t);break;}
     }
+    if(getenv("SEEN")){ for(int k=0;k<600;k++) if(dbg_seen_types[k]) fprintf(stderr,"%d ",k); fprintf(stderr,"\n"); }
     return 0;
 }

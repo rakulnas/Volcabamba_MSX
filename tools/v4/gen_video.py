@@ -78,10 +78,30 @@ class TileSet:
         self.hud_template = [self.name(0, hud[HUD_TEMPLATE + x]) for x in range(30)]
         self.hud_digits = [self.name(0, hud[HUD_DIGIT0 + d]) for d in range(10)]
         self.stones = [self.name(2, hud[STONE0 + k]) for k in range(3)]
-        self.stars = [[self.name(z, hud[STAR_TILES + k]) for k in range(24)] for z in range(3)]
+        if ST == 1:
+            self.stars = [[self.name(z, hud[STAR_TILES + k]) for k in range(24)] for z in range(3)]
+        else:                                # starfield is AREA-1 only
+            self.stars = [[0] * 24 for z in range(3)]
+        self.remap = [dict() for _ in range(3)]
+        self.lossy = 0
+
+    def reduce(self, z, counts, cap_total=256):
+        """counts: Counter(tile key -> weight) wanted in zone z. When more than fit, keep the heaviest exactly and
+        map the rest to the closest kept tile (pixel colour mismatches)."""
+        want = [k for k, _ in counts.most_common() if k not in self.zones[z]]
+        cap = min(256, cap_total) - len(self.zones[z])
+        if len(want) <= cap: return
+        keep = want[:cap]; drop = want[cap:]
+        pool = keep + [enc8(EMPTY)]
+        dk = {k: dec8(*k) for k in pool}
+        for k in drop:
+            d = dec8(*k)
+            self.remap[z][k] = min(pool, key=lambda q: sum(a != b for a, b in zip(dk[q], d)))
+        self.lossy += len(drop)
 
     def name(self, z, tile, hard=None):
         key = enc8(tile)
+        key = self.remap[z].get(key, key) if hasattr(self, 'remap') else key
         if key not in self.zones[z]:
             if len(self.zones[z]) >= 256:
                 if hard != 'hull':
@@ -120,8 +140,29 @@ class TileSet:
         (OUT / f's{ST}{tag}_hip.bin').write_bytes(b''.join(bytes(h) for h in self.hip))
 
 
-# set A: the whole stage
+# set A: the whole stage (pokes recorded from the PC oracle: gen/sN_pokes.txt = row id)
 SA = TileSet()
+pk = OUT / f's{ST}_pokes.txt'
+poked = sorted({tuple(map(int, l.split())) for l in pk.read_text().split('\n') if l.strip()}) if pk.exists() else []
+cnts = []
+for z in range(3):
+    cnt = Counter()
+    for r in range(22):
+        if zone_of_row(r) != z: continue
+        for c in range(COLS): cnt[enc8(tile_of_id(mp[c * 22 + r]))] += 1
+    for (r, i) in poked:        # poked tiles in the zones where the PC put them
+        if zone_of_row(r) == z: cnt[enc8(tile_of_id(i))] += 40
+    cnts.append(cnt)
+# the video bank holds the 3 pattern+colour sets plus the sprite tables; budget refined by re-running on overflow
+import os
+TILE_BUDGET = int(os.environ.get('V4_TILE_BUDGET', '768'))
+wants = [len(SA.zones[z]) + len([k for k in cnts[z] if k not in SA.zones[z]]) for z in range(3)]
+if sum(wants) > TILE_BUDGET:
+    caps = [max(len(SA.zones[z]), min(256, TILE_BUDGET * wants[z] // sum(wants))) for z in range(3)]
+else:
+    caps = [256] * 3
+for z in range(3):
+    SA.reduce(z, cnts[z], caps[z])
 names = SA.names_for(0, COLS)
 poke_rows = set()
 if ST == 1:
@@ -138,6 +179,8 @@ if ST == 2:
         for i in ids:
             for r in range(8, 13):
                 poke_rows.add((r, i))
+for (r, i) in poked:
+    poke_rows.add((r, i))
 zlut = bytearray(3 * 1024)
 for (r, i) in sorted(poke_rows):
     z = zone_of_row(r)
@@ -146,6 +189,15 @@ for r in range(22):
     z = zone_of_row(r)
     for c in range(COLS):
         zlut[z * 1024 + mp[c * 22 + r]] = names[r * COLS + c]
+for (r, i) in poked:            # other zones: exact while there is room, else the closest tile
+    for z in range(3):
+        key = enc8(tile_of_id(i)); key = SA.remap[z].get(key, key)
+        if key in SA.zones[z]: zlut[z * 1024 + i] = SA.zones[z][key]
+        elif len(SA.zones[z]) < caps[z]: zlut[z * 1024 + i] = SA.name(z, tile_of_id(i), 'poke')
+        else:
+            d = dec8(*key)
+            best = min(SA.zones[z].items(), key=lambda kv: sum(a != b for a, b in zip(dec8(*kv[0]), d)))
+            zlut[z * 1024 + i] = best[1]
 SA.write('a')
 (OUT / f's{ST}_names.bin').write_bytes(bytes(names))
 (OUT / f's{ST}_zlut.bin').write_bytes(bytes(zlut))
@@ -296,7 +348,7 @@ inc.append('stone_names: db ' + ','.join(map(str, stones)))
 for z in range(3):
     inc.append(f'star_names_z{z}: db ' + ','.join(map(str, stars[z])))
 (OUT / f's{ST}_video.inc').write_text('\n'.join(inc) + '\n')
-print(json.dumps({'hull_sets': hull_info, 'zones': [len(x) for x in zpat], 'cells': len(cell_list), 'cell_bytes': len(cpat) + len(ccol),
+print(json.dumps({'lossy': SA.lossy, 'hull_sets': hull_info, 'zones': [len(x) for x in zpat], 'cells': len(cell_list), 'cell_bytes': len(cpat) + len(ccol),
                   'gent': len(ent), 'gfx': len(gfx), 'layer2_pixels': layer2_pixels}))
 
 # ------------------------------------------------------------------ stage bank blobs
@@ -316,7 +368,10 @@ def vid_blob():
     assert len(hudblk) == 115
     hdr[0x20:0x20 + 115] = hudblk
     blob = bytes(hdr) + bytes(body)
-    assert len(blob) <= 0x4000, len(blob)
+    if len(blob) > 0x4000:
+        nb = TILE_BUDGET - (len(blob) - 0x4000 + 15) // 16 - 1
+        print('video bank overflow, retrying with tile budget', nb, file=sys.stderr)
+        os.execvpe(sys.executable, [sys.executable] + sys.argv, dict(os.environ, V4_TILE_BUDGET=str(nb)))
     return blob
 (OUT / f's{ST}_vidbank.bin').write_bytes(vid_blob())
 n1 = b''.join(names[r * COLS:(r + 1) * COLS] for r in range(11))

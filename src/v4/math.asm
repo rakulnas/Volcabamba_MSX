@@ -348,3 +348,95 @@ hsp_rand:
 umod16_8:
         call udiv16_8
         ret
+
+; ---- C-semantics 16-bit helpers for compiled stage code
+; mul16s: HL = HL * DE (low 16 bits)
+mul16s:
+        ld b,h
+        ld c,l
+        ld hl,0
+        ld a,16
+m16s_l: add hl,hl
+        ex de,hl
+        add hl,hl
+        ex de,hl
+        jp nc,m16s_n
+        add hl,bc
+m16s_n: dec a
+        jp nz,m16s_l
+        ret
+; udiv16: HL = HL / DE unsigned, DE = remainder
+udiv16:
+        ld b,h
+        ld c,l
+        ld hl,0
+        ld a,16
+ud16_l: sla c
+        rl b
+        adc hl,hl
+        sbc hl,de
+        jp nc,ud16_k
+        add hl,de
+        jp ud16_n
+ud16_k: inc c
+ud16_n: dec a
+        jp nz,ud16_l
+        ex de,hl                ; DE = remainder
+        ld h,b
+        ld l,c
+        ret
+; div16s: HL = HL / DE (C truncation) ; mod16s: HL = HL % DE (sign of dividend)
+div16s:
+        ld a,h
+        xor d
+        push af                 ; sign of result
+        bit 7,h
+        call nz,neg_hl
+        ex de,hl
+        bit 7,h
+        call nz,neg_hl
+        ex de,hl
+        call udiv16
+        pop af
+        ret p
+        jp neg_hl
+mod16s:
+        ld a,h
+        or a
+        push af                 ; sign of dividend
+        bit 7,h
+        call nz,neg_hl
+        ex de,hl
+        bit 7,h
+        call nz,neg_hl
+        ex de,hl
+        call udiv16
+        ex de,hl
+        pop af
+        ret p
+        jp neg_hl
+
+; compiled switch: HL = value, DE = table (db n, n x (dw value, dw label), dw default) -> jumps
+sw_jump:
+        ld a,(de)
+        inc de
+        ld b,a
+swj_l:  ld a,(de)
+        inc de
+        cp l
+        jp nz,swj_s3
+        ld a,(de)
+        inc de
+        cp h
+        jp nz,swj_s2
+swj_go: ex de,hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        ex de,hl
+        jp (hl)
+swj_s3: inc de
+swj_s2: inc de
+        inc de
+        djnz swj_l
+        jp swj_go

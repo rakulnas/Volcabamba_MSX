@@ -1,11 +1,11 @@
 ; =============================================================================
 ; v4 core - map ids, attributes and pokes (FIX23 state.inc / render.inc)
 ; =============================================================================
-ATTR_TAB    equ 0xE100            ; 1024 bytes: attr per tile id (copied per stage)
-POKEQ       equ 0xE500            ; queued pokes this tick: col(w), row(b), id(w)
-POKEQ_MAX   equ 150
-PSTORE      equ 0xE800            ; applied pokes inside the RAM column range
-PSTORE_MAX  equ 200
+ATTR_TAB    equ 0xE100            ; 512 bytes: attr per tile id, two 4-bit attrs per byte (even id = low nibble)
+POKEQ       equ 0xE300            ; queued pokes this tick: col(w), row(b), id(w)
+POKEQ_MAX   equ 120
+PSTORE      equ 0xE558            ; applied pokes inside the RAM column range: key(w) = col | row<<10, id(w)
+PSTORE_MAX  equ 420
 v_npoke     equ 0xEC40
 v_nstore    equ 0xEC42
 v_map_cols  equ 0xEC44
@@ -23,6 +23,30 @@ set_bank2:
         ld (v_cur_bank2),a
         ld (0x7000),a
         ret
+
+; far call into another page-2 code bank: call farcall / db bank / dw addr  (HL passed, HL returned)
+farcall:
+        ex (sp),hl
+        ld b,(hl)
+        inc hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ex (sp),hl
+        ld a,(v_data_bank)
+        push af
+        ld a,b
+        ld (v_data_bank),a
+        call set_bank2
+        ld bc,fc_ret
+        push bc
+        push de
+        ret
+fc_ret:
+        pop af
+        ld (v_data_bank),a
+        jp set_bank2
 
 ; map_id(col = HL, row = DE) -> HL ; preserves BC, IX
 PCOLBIT equ 0xDF00              ; 1 bit per absolute column: PSTORE has entries there
@@ -114,7 +138,20 @@ mid_zero:
         ret
 mid_bits: db 1,2,4,8,16,32,64,128
 
-; search PSTORE for (mp_col, mp_row) newest first -> carry clear + HL = id if found
+; key of (mp_col, mp_row) -> DE
+ps_key:
+        ld a,(mp_row)
+        add a,a
+        add a,a
+        ld d,a
+        ld a,(mp_col+1)
+        or d
+        ld d,a
+        ld a,(mp_col)
+        ld e,a
+        ret
+
+; search PSTORE for (mp_col, mp_row) (entries are unique) -> carry clear + HL = id if found
 pstore_find:
         ld hl,(v_nstore)
         ld a,h
@@ -122,46 +159,35 @@ pstore_find:
         jp z,psf_none
         push bc
         push de
-        ld b,l                  ; count (< 256)
-        ; pointer to last entry: PSTORE + (n-1)*5
-        dec hl
-        ld d,h
-        ld e,l
-        add hl,hl
-        add hl,hl
-        add hl,de
-        ld de,PSTORE
-        add hl,de
+        ld b,h
+        ld c,l
+        call ps_key
+        ld hl,PSTORE
 psf_loop:
-        push hl
-        ld e,(hl)
-        inc hl
-        ld d,(hl)
-        inc hl
-        ld a,(mp_col)
+        ld a,(hl)
         cp e
-        jp nz,psf_next
-        ld a,(mp_col+1)
+        jp nz,psf_n1
+        inc hl
+        ld a,(hl)
         cp d
-        jp nz,psf_next
-        ld a,(mp_row)
-        cp (hl)
-        jp nz,psf_next
+        jp nz,psf_n2
         inc hl
         ld e,(hl)
         inc hl
         ld d,(hl)
-        pop hl
         ex de,hl
         pop de
         pop bc
         or a
         ret
-psf_next:
-        pop hl
-        ld de,-5
-        add hl,de
-        djnz psf_loop
+psf_n1: inc hl
+psf_n2: inc hl
+        inc hl
+        inc hl
+        dec bc
+        ld a,b
+        or c
+        jp nz,psf_loop
         pop de
         pop bc
 psf_none:
@@ -171,9 +197,19 @@ psf_none:
 ; A = attr of tile at (col = HL, row = DE)
 attr_at:
         call map_id
+        ld a,l
+        srl h
+        rr l
         ld de,ATTR_TAB
         add hl,de
+        rra                     ; carry = odd id -> high nibble
         ld a,(hl)
+        jp nc,aa_lo
+        rrca
+        rrca
+        rrca
+        rrca
+aa_lo:  and 15
         ret
 
 ; view_attr(vc = HL, vr = DE) -> A ; clamps like the original (c 0..31, r 0..21)
@@ -296,6 +332,18 @@ va_clear:
         ld bc,22*32-1
         ld (hl),0
         ldir
+        ret
+
+; far_read_word: B = bank, HL = page-2 address -> HL = word (restores the data bank; callable from page 2)
+far_read_word:
+        ld a,b
+        ld (0x7000),a
+        ld a,(hl)
+        inc hl
+        ld h,(hl)
+        ld l,a
+        ld a,(v_data_bank)
+        ld (0x7000),a
         ret
 
 ; poke(col = HL, row = DE, id = BC)   (FIX23: last write wins inside the tick)
@@ -423,38 +471,38 @@ ap_next:
 
 ; store (mp_col, mp_row) = mp_id, replacing an existing entry
 pstore_put:
+        call ps_key
         ld hl,(v_nstore)
-        ld a,l
-        or a
+        ld a,h
+        or l
         jp z,pp_append
-        ld b,a
+        ld b,h
+        ld c,l
         ld hl,PSTORE
-pp_search:
-        ld e,(hl)
-        inc hl
-        ld d,(hl)
-        inc hl
-        ld a,(mp_col)
+pp_loop:
+        ld a,(hl)
         cp e
-        jp nz,pp_snext
-        ld a,(mp_col+1)
+        jp nz,pp_n1
+        inc hl
+        ld a,(hl)
         cp d
-        jp nz,pp_snext
-        ld a,(mp_row)
-        cp (hl)
-        jp nz,pp_snext
+        jp nz,pp_n2
         inc hl
         ld de,(mp_id)
         ld (hl),e
         inc hl
         ld (hl),d
         ret
-pp_snext:
+pp_n1:  inc hl
+pp_n2:  inc hl
         inc hl
         inc hl
-        inc hl
-        djnz pp_search
+        dec bc
+        ld a,b
+        or c
+        jp nz,pp_loop
 pp_append:
+        push de
         ld hl,(mp_col)
         ld a,l
         and 7
@@ -475,26 +523,23 @@ pp_append:
         pop hl
         or (hl)
         ld (hl),a
+        pop de                  ; key
         ld hl,(v_nstore)
-        ld a,l
-        cp PSTORE_MAX
+        ld bc,PSTORE_MAX
+        or a
+        sbc hl,bc
         ret nc
-        inc a
-        ld (v_nstore),a
-        ld d,h
-        ld e,l
+        add hl,bc
+        inc hl
+        ld (v_nstore),hl
+        dec hl
         add hl,hl
         add hl,hl
-        add hl,de
-        ld de,PSTORE
-        add hl,de
-        ld de,(mp_col)
+        ld bc,PSTORE
+        add hl,bc
         ld (hl),e
         inc hl
         ld (hl),d
-        inc hl
-        ld a,(mp_row)
-        ld (hl),a
         inc hl
         ld de,(mp_id)
         ld (hl),e

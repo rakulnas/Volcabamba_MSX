@@ -34,8 +34,8 @@ ES_Y    equ 4
 ES_CHR  equ 20
 ES_ACT  equ 27
 ES_AC   equ 0xD800
-POKEQ   equ 0xE500
-PSTORE  equ 0xE800
+POKEQ   equ 0xE300
+PSTORE  equ 0xE558
 v_nstore equ 0xEC42
 v_npoke equ 0xEC40
 v_data_bank equ 0xEC9C
@@ -1383,29 +1383,35 @@ rn_sc:  ld (hl),0xFF
         ld a,(r_set)
         or a
         jp nz,rn_done
-        ld a,(v_nstore)
-        or a
+        ld bc,(v_nstore)
+        ld a,b
+        or c
         jp z,rn_done
-        ld b,a
         ld hl,PSTORE
 rn_ps:
         push bc
-        push hl
         ld e,(hl)
         inc hl
-        ld d,(hl)
-        inc hl
         ld a,(hl)
+        and 3
+        ld d,a
+        ld a,(hl)
+        rrca
+        rrca
+        and 31
         inc hl
         ld c,(hl)
         inc hl
         ld b,(hl)
+        inc hl
+        push hl
         call put_cell
         pop hl
-        ld de,5
-        add hl,de
         pop bc
-        djnz rn_ps
+        dec bc
+        ld a,b
+        or c
+        jp nz,rn_ps
 rn_done:
         ld a,(v_data_bank)
         ld (0x7000),a

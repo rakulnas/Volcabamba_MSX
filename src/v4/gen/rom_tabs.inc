@@ -6,11 +6,11 @@ stage_rom_tab:
         db 21,19,20,22,23
         dw 856
         db 0
-        db 9,7,8,10,11
-        dw 504
+        db 32,30,31,33,34
+        dw 514
         db 0
-        db 9,7,8,10,11
-        dw 504
+        db 46,44,45,47,48
+        dw 525
         db 0
         db 9,7,8,10,11
         dw 504
@@ -21,8 +21,8 @@ stage_rom_tab:
 stage_data_tab:
         db 12,13
         db 24,25
+        db 35,36
+        db 49,50
         db 12,13
         db 12,13
-        db 12,13
-        db 12,13
-card_tab: db 31,32,33,34,35,36
+card_tab: db 62,63,64,65,66,67

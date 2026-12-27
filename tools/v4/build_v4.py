@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 V4 = ROOT / 'src' / 'v4'; GEN = V4 / 'gen'; OUT = ROOT / 'out'; OUT.mkdir(exist_ok=True)
 GENERATED = ROOT / 'generated'
-STAGES = [1, 2]
+STAGES = [1, 2, 3, 4]
 
 
 def run(*a, **k):
@@ -57,6 +57,11 @@ for st in STAGES:
     d['ccol'] = alloc([bank((GEN / f's{st}_ccol.bin').read_bytes())])
     d['cols'] = {1: 504, 2: 856, 3: 514, 4: 525, 5: 424, 6: 34}[st]
     d['data_e'] = nxt[0]; d['data_f'] = nxt[0] + 1; nxt[0] += 2
+    d['hebi'] = alloc([bank((GEN / 's3_hebi.bin').read_bytes())]) if st == 3 else 0
+    mf = GEN / f'h{st}_banks.txt'      # compiled stages: extra page-2 code banks per variant
+    d['letters'] = mf.read_text().strip() if st >= 3 and mf.exists() else 'A'
+    for k in d['letters'][1:]:
+        d[f'code{k}_e'] = nxt[0]; d[f'code{k}_f'] = nxt[0] + 1; nxt[0] += 2
     info[st] = d
 
 
@@ -120,17 +125,21 @@ tabs.append('card_tab: db ' + ','.join(str(c) for c in cards))
 page1 = {}
 for st in STAGES:
     d = info[st]
-    (V4 / 'stage_sel.inc').write_text(f'        include "module_s{st}.asm"\n')
     for fast, key in ((0, 'data_e'), (1, 'data_f')):
-        sym = f'/tmp/v4_logic{"f" if fast else ""}.sym'
-        run('pasmo', '--equ', f'FAST={fast}', '--equ', f'BANK_MAP={d["map"]}', '--equ', f'BANK_SCRIPT={d["script"]}',
-            '--equ', f'BANK_ATTR={d["attr"]}', '--bin', 'logic_bank.asm', f'/tmp/v4_lg{fast}_{st}.bin', sym, cwd=V4)
-        b = Path(f'/tmp/v4_lg{fast}_{st}.bin').read_bytes()
-        assert len(b) == 0x8000
-        if fast in page1:
-            assert page1[fast] == b[:0x4000], f'page 1 differs between stages (fast={fast})'
-        page1[fast] = b[:0x4000]
-        banks[d[key]] = b[0x4000:]
+        units = [(f'module_s{st}', key)] + [(f'gen/h{st}_bank{k.lower()}', f'code{k}_' + key[-1]) for k in d['letters'][1:]]
+        codeq = ['--equ', f'BANK_CODEA={d[key]}'] + [x for k in d['letters'][1:] for x in ('--equ', f'BANK_CODE{k}={d[f"code{k}_" + key[-1]]}')]
+        for unit, slot in units:
+            (V4 / 'stage_sel.inc').write_text(f'        include "{unit}.asm"\n')
+            sym = f'/tmp/v4_logic{"f" if fast else ""}.sym'
+            run('pasmo', '--equ', f'FAST={fast}', '--equ', f'BANK_MAP={d["map"]}', '--equ', f'BANK_SCRIPT={d["script"]}',
+                '--equ', f'BANK_ATTR={d["attr"]}', '--equ', f'BANK_HEBI={d["hebi"]}',
+                *codeq, '--bin', 'logic_bank.asm', f'/tmp/v4_lg{fast}_{st}.bin', sym, cwd=V4)
+            b = Path(f'/tmp/v4_lg{fast}_{st}.bin').read_bytes()
+            assert len(b) == 0x8000
+            if fast in page1:
+                assert page1[fast] == b[:0x4000], f'page 1 differs between stages (fast={fast})'
+            page1[fast] = b[:0x4000]
+            banks[d[slot]] = b[0x4000:]
 (V4 / 'stage_sel.inc').write_text('        include "module_s1.asm"\n')
 banks[1] = page1[0]; banks[2] = page1[1]
 

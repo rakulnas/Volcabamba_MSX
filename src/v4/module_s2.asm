@@ -8,6 +8,7 @@ mod_jt:
         jp mod_ret              ; switch605/606: stage 1 only
         jp mod_ret
         jp flame591
+        jp mod_ret              ; stage reset
         dw STAGE2_COLS,83,169
         db BANK_MAP,BANK_SCRIPT,BANK_ATTR
         IF mod_jt - STG_JT
