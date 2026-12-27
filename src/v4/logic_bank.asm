@@ -11,6 +11,7 @@ v_ticks equ 0xEC9A
         jp new_game             ; 4003
         jp stage_init           ; 4006
         jp player_init          ; 4009
+        jp continue_game        ; 400C
 
         include "math.asm"
         include "es.asm"

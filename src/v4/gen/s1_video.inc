@@ -2,8 +2,8 @@
 S1_Z0_N equ 160
 S1_Z1_N equ 252
 S1_Z2_N equ 208
-S1_CELLS equ 362
-S1_GENT_BYTES equ 3342
+S1_CELLS equ 299
+S1_GENT_BYTES equ 2520
 hud_template_names: db 1,2,3,3,3,3,3,3,3,3,3,3,3,4,5,6,7,8,3,3,3,3,3,3,3,3,3,3,3,9
 hud_digit_names: db 10,11,12,13,14,15,16,17,18,19
 stone_names: db 1,2,3

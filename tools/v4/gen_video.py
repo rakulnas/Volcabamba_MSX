@@ -237,6 +237,8 @@ def mk16(px, ox, oy, sel):
 layer2_pixels = 0
 for gi, g in enumerate(gfx):
     px = A.render_chr(td, pcs, g)
+    # black (colour 1) only shows on the black playfield as nothing: drop it so sprites need fewer layers
+    px = {k: v for k, v in px.items() if v != 1}
     out = []
     if px:
         xs = [p[0] for p in px]; ys = [p[1] for p in px]

@@ -70,6 +70,8 @@ r_rot    equ 0xECEE             ; SAT rotation start (flicker multiplex when > 8
 r_spend  equ 0xECF0
 r_fast   equ 0xECF2              ; 1 on Z80 machines (MSX2/2+): lighter presentation
 r_half   equ 0xECF3
+r_gocnt  equ 0xECF4
+r_tsy    equ 0xECF5
 STATFL   equ 0xF3E7
 r_isrph  equ 0xECEC             ; line-interrupt phase
 ISR_RAM  equ 0xF060             ; H.KEYI handler copy (page 3: valid whatever bank is in page 1)
@@ -153,13 +155,17 @@ bt_exact:
 no_r800:
         call im2_on
 game_start:
+        call title_screen
         ld hl,0x4003            ; new_game
         call logic_call
+stage_start:
+        call area_card
         call stage_video
         ld hl,(JIFFY)
         ld (r_jiffy),hl
         xor a
         ld (r_seq),a
+        ld (r_skip),a
 main_loop:
         call read_input
         ld hl,0x4000            ; game_tick
@@ -184,26 +190,211 @@ ml_draw:
         ld (r_skip),a
         call render
 ml_paced:
-        ; stage clear -> restart stage 1 (only stage 1 in this build)
         ld hl,(v_stage_clear)
         ld a,h
         or l
-        jp nz,game_over
+        jp nz,stage_cleared
         ld hl,(v_pl_state)
         ld de,1070
         or a
         sbc hl,de
         jp c,main_loop
-        ld hl,(v_lives)
-        dec hl
-        bit 7,h
-        jp z,main_loop
-game_over:
-        ld b,90
-go_wait:
-        halt
-        djnz go_wait
+        ; label_673..676 GAME OVER / CONTINUE
+        call game_over_screen
+        jp nc,game_start
+        ld hl,0x400C            ; continue_game
+        call logic_call
+        jp stage_start
+stage_cleared:
+        ; label_672: black, then the next stage (only stage 1 exists in this build -> title)
+        call black_screen
+        ld b,12
+        call wait_frames
         jp game_start
+
+; ---- front-end screens (SCREEN 4 images in BANK_FRONT)
+fe_title_tab:
+        dw T_TITLE_Z0_PAT,T_TITLE_Z0_PAT_N,T_TITLE_Z1_PAT,T_TITLE_Z1_PAT_N,T_TITLE_Z2_PAT,T_TITLE_Z2_PAT_N
+        dw T_TITLE_Z0_COL,T_TITLE_Z0_COL_N,T_TITLE_Z1_COL,T_TITLE_Z1_COL_N,T_TITLE_Z2_COL,T_TITLE_Z2_COL_N
+        dw T_TITLE_NAMES,768
+fe_area1_tab:
+        dw T_AREA1_Z0_PAT,T_AREA1_Z0_PAT_N,T_AREA1_Z1_PAT,T_AREA1_Z1_PAT_N,T_AREA1_Z2_PAT,T_AREA1_Z2_PAT_N
+        dw T_AREA1_Z0_COL,T_AREA1_Z0_COL_N,T_AREA1_Z1_COL,T_AREA1_Z1_COL_N,T_AREA1_Z2_COL,T_AREA1_Z2_COL_N
+        dw T_AREA1_NAMES,768
+fe_dst: dw 0x0000,0x0800,0x1000,0x2000,0x2800,0x3000,0x1800
+
+; fe_show: IX = table -> image on screen (display blanked while loading)
+fe_show:
+        call display_off
+        xor a
+        ld (r_adj),a
+        ld b,0x03
+        ld c,4
+        call vreg
+        ld b,0
+        ld c,10
+        call vreg
+        ld a,0xFF
+        ld (r_set),a            ; playfield must be fully redrawn later
+        ld hl,VR_SAT
+        ld a,216
+        ld bc,1
+        call vfill
+        ld hl,VR_PGEN
+        ld bc,0x1800
+        xor a
+        call vfill
+        ld hl,VR_NAME
+        ld bc,768
+        xor a
+        call vfill
+        ld a,BANK_FRONT
+        ld (0x7000),a
+        ld iy,fe_dst
+        ld b,7
+fes_l:  push bc
+        ld l,(iy+0)
+        ld h,(iy+1)
+        ld e,(ix+0)
+        ld d,(ix+1)
+        ld c,(ix+2)
+        ld b,(ix+3)
+        ld a,b
+        or c
+        call nz,vcopy
+        ld de,4
+        add ix,de
+        inc iy
+        inc iy
+        pop bc
+        djnz fes_l
+        ld a,(v_data_bank)
+        ld (0x7000),a
+        jp display_on
+
+display_off:
+        ld a,(RG1SAV)
+        and 0xBF
+        or 2
+        ld b,a
+        ld c,1
+        jp vreg
+display_on:
+        ld a,(RG1SAV)
+        or 0x42
+        and 0xFE
+        ld b,a
+        ld c,1
+        jp vreg
+
+; wait_frames: B = video frames (JIFFY based: line interrupts also end a HALT)
+wait_frames:
+        ld hl,(JIFFY)
+        ld e,b
+        ld d,0
+        add hl,de
+wfr_l:  halt
+        push hl
+        ld de,(JIFFY)
+        or a
+        sbc hl,de
+        pop hl
+        jp z,wfr_e
+        jp p,wfr_l
+wfr_e:  ret
+
+; wait until fire is released, then pressed
+wait_fire:
+wf_rel: halt
+        call read_input
+        ld a,(v_stick)
+        and 16
+        jp nz,wf_rel
+wf_prs: halt
+        call read_input
+        ld a,(v_stick)
+        and 16
+        jp z,wf_prs
+        ret
+
+title_screen:
+        ld ix,fe_title_tab
+        call fe_show
+        jp wait_fire
+
+area_card:
+        ld ix,fe_area1_tab
+        call fe_show
+        ld b,50
+        call wait_frames
+        ret
+
+black_screen:
+        ld hl,VR_SAT
+        ld a,216
+        ld bc,1
+        call vfill
+        ld hl,VR_NAME
+        ld bc,768
+        xor a
+        jp vfill
+
+; GAME OVER / CONTINUE (FIX23 game_over): 190 ticks of gfx 2102/2103 ; carry = continue
+game_over_screen:
+        call black_screen
+        ld b,12
+        call wait_frames
+gos_rel:
+        halt
+        call read_input
+        ld a,(v_stick)
+        and 16
+        jp nz,gos_rel
+        ld hl,CSHADOW
+        ld de,CSHADOW+1
+        ld bc,95
+        ld (hl),0xFF
+        ldir
+        ld hl,(JIFFY)
+        ld (r_jiffy),hl
+        ld a,190
+        ld (r_gocnt),a
+gos_l:
+        ld a,BANK_VID
+        ld (0x7000),a
+        xor a
+        ld (r_nspr),a
+        ld (r_adj),a
+        ld hl,92
+        ld (r_x),hl
+        ld hl,64
+        ld (r_y),hl
+        ld hl,2102
+        call put_gfx
+        ld hl,68
+        ld (r_x),hl
+        ld hl,96
+        ld (r_y),hl
+        ld hl,2103
+        call put_gfx
+        call rs_p2
+        call read_input
+        ld a,(v_stick)
+        and 16
+        jp nz,gos_yes
+        call pace
+        ld hl,r_gocnt
+        dec (hl)
+        jp nz,gos_l
+        call black_screen
+        or a
+        ret
+gos_yes:
+        call black_screen
+        ld b,30
+        call wait_frames
+        scf
+        ret
 
 ; ---- line-interrupt split: HUD (lines 0..7) and Volca-Stone row (184..191) unshifted,
 ; playfield band shifted left by r_adj pixels with R18 (V9938 set-adjust)
@@ -2172,7 +2363,7 @@ pg_y0:  ld a,l
         jp nc,pg_skip2
 pg_yok:
         ld a,l
-        ld (r_tmp+2),a
+        ld (r_tsy),a
         pop hl
         ; append: cell w, cc b, x w, y b
         push hl
@@ -2206,7 +2397,7 @@ pg_yok:
         ld a,(r_tmp+1)
         ld (de),a
         inc de
-        ld a,(r_tmp+2)
+        ld a,(r_tsy)
         ld (de),a
         pop bc
         dec b

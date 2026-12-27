@@ -28,6 +28,10 @@ spec = {
     'HULLCDE': [(f'{t}_{k}', f's1{t}_{k}.bin') for t in 'cde' for k in ('names', 'hull', 'hip')],
     'TILES1': [(f'{t}_z{z}_{k}', f's1{t}_z{z}_{k}.bin') for t in 'bcd' for k in ('pat', 'col') for z in range(3)],
     'TILES2': [(f'e_z{z}_{k}', f's1e_z{z}_{k}.bin') for k in ('pat', 'col') for z in range(3)],
+    'FRONT': [(f'title_z{z}_{k}', f'../../../generated/title_z{z}_{"patterns" if k == "pat" else "colors"}.bin') for k in ('pat', 'col') for z in range(3)]
+             + [('title_names', '../../../generated/title_names.bin')]
+             + [(f'area1_z{z}_{k}', f'../../../generated/area1_z{z}_{"patterns" if k == "pat" else "colors"}.bin') for k in ('pat', 'col') for z in range(3)]
+             + [('area1_names', '../../../generated/area1_names.bin')],
 }
 for bk, files in spec.items():
     blob, addr = pack(files); blobs[bk] = blob
@@ -56,7 +60,7 @@ banks = [mn[:0x4000], lg[:0x4000], lg[0x4000:],
          bank(names + b'\0' * pad + zl), mn[0x4000:],
          bank((GEN / 's1_cpat.bin').read_bytes()), bank((GEN / 's1_ccol.bin').read_bytes()),
          bank(blobs['HULLB']), bank(blobs['HULLCDE']), bank(blobs['TILES1']), bank(blobs['TILES2']),
-         lgf[:0x4000], lgf[0x4000:]]
+         lgf[:0x4000], lgf[0x4000:], bank(blobs['FRONT'])]
 rom = b''.join(banks)
 rom += b'\xff' * (0x80000 - len(rom))
 p = OUT / 'VOLCABAMBA_MSX_V4.rom'

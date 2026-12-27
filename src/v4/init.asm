@@ -4,6 +4,25 @@
 star_init:
         dw 472,152,328,224,544,188,176,400,288,128,504,240,352,176,480,64,288,416,152,288,472
 
+; continue_game (label_038 after CONTINUE): score/lives/extend/stones reset, same stage restarts
+continue_game:
+        ld hl,3
+        ld (v_lives),hl
+        ld hl,0
+        ld (v_score),hl
+        ld (v_score+2),hl
+        ld (v_next_extend+2),hl
+        ld hl,20000
+        ld (v_next_extend),hl
+        ld hl,v_stone_got
+        ld de,v_stone_got+1
+        ld bc,29
+        ld (hl),0
+        ldir
+        call es_clear
+        call player_init
+        jp stage_init
+
 ; new_game: stage = 1, lives = 3, score = 0 (keeps hiscore)
 new_game:
         ld hl,1
