@@ -64,6 +64,15 @@ r_nent   equ 0xECE4
 r_pcol   equ 0xECE6             ; scratch column
 r_prow   equ 0xECE8
 r_skip   equ 0xECEA
+r_adj    equ 0xECEB             ; smooth-scroll pixel offset 0..7 (R18 for the playfield band)
+r_adjs   equ 0xECED
+r_rot    equ 0xECEE             ; SAT rotation start (flicker multiplex when > 8 per line)
+r_spend  equ 0xECF0
+STATFL   equ 0xF3E7
+r_isrph  equ 0xECEC             ; line-interrupt phase
+ISR_RAM  equ 0xF060             ; H.KEYI handler copy (page 3: valid whatever bank is in page 1)
+H_KEYI   equ 0xFD9A
+RG0SAV   equ 0xF3DF
 CELL_SLOT equ 0xED00            ; 384 bytes: cell -> slot+1
 SLOT_CELL equ 0xEE80            ; 64 words
 SLOT_USED equ 0xEF00            ; 64 bytes
@@ -120,6 +129,7 @@ boot:
         ld hl,39600
         ld (v_hiscore),hl
         call video_init
+        call isr_install
         ld a,(0x002D)           ; MSXVER: 3 = turboR
         cp 3
         jp c,no_r800
@@ -140,7 +150,8 @@ main_loop:
         ld hl,0x4000            ; game_tick
         call logic_call
         call r_pokes            ; pokes are per tick: never skipped
-        ; frame skip: if this tick is already late and the previous one was drawn, skip drawing
+        call pace               ; wait for the tick deadline (returns at once when late)
+        ; frame skip: if late and the previous tick was drawn, skip drawing this one
         ld a,(r_skip)
         or a
         jp nz,ml_draw
@@ -154,7 +165,6 @@ ml_draw:
         ld (r_skip),a
         call render
 ml_paced:
-        call pace
         ; stage clear -> restart stage 1 (only stage 1 in this build)
         ld hl,(v_stage_clear)
         ld a,h
@@ -175,6 +185,72 @@ go_wait:
         halt
         djnz go_wait
         jp game_start
+
+; ---- line-interrupt split: HUD (lines 0..7) and Volca-Stone row (184..191) unshifted,
+; playfield band shifted left by r_adj pixels with R18 (V9938 set-adjust)
+isr_install:
+        di
+        ld hl,isr_src
+        ld de,ISR_RAM
+        ld bc,isr_end-isr_src
+        ldir
+        ld a,0xC3
+        ld (H_KEYI),a
+        ld hl,ISR_RAM
+        ld (H_KEYI+1),hl
+        xor a
+        ld (r_isrph),a
+        ld (r_adj),a
+        ld b,7
+        ld c,19
+        call vreg               ; first split line
+        ld a,(RG0SAV)
+        or 0x10                 ; IE1 line interrupts
+        ld (RG0SAV),a
+        ld b,a
+        ld c,0
+        call vreg
+        ei
+        ret
+
+isr_src:
+        ld a,1                  ; read S#1 (clears FH)
+        out (0x99),a
+        ld a,0x8F
+        out (0x99),a
+        in a,(0x99)
+        ld b,a
+        xor a
+        out (0x99),a
+        ld a,0x8F
+        out (0x99),a
+        bit 0,b
+        ret z                   ; not a line interrupt
+        ld a,(r_isrph)
+        xor 1
+        ld (r_isrph),a
+        jp z,isr_bottom-isr_src+ISR_RAM
+        ; top split (line 7): playfield offset, next split at line 183
+        ld a,(r_adj)
+        out (0x99),a
+        ld a,0x80+18
+        out (0x99),a
+        ld a,183
+        out (0x99),a
+        ld a,0x80+19
+        out (0x99),a
+        ret
+isr_bottom:
+        xor a                   ; stones row and HUD: no offset ; next split at line 7
+        out (0x99),a
+        ld a,0x80+18
+        out (0x99),a
+        ld a,7
+        out (0x99),a
+        ld a,0x80+19
+        out (0x99),a
+        ret
+isr_end:
 
 ; logic_call: HL = entry in the logic bank
 logic_call:
@@ -322,10 +398,6 @@ rj_6:   ld l,c
 ; HL = VRAM address -> write mode (interrupts briefly disabled)
 vwr:
         di
-        xor a                   ; R14 = 0: the V9938 address counter carries into R14 past 0x3FFF
-        out (0x99),a
-        ld a,0x8E
-        out (0x99),a
         ld a,l
         out (0x99),a
         ld a,h
@@ -625,10 +697,152 @@ vwr17:
 
 ; =============================================================================
 render:
+        call r_calc_adj
         call r_names
         call r_stars
         call r_hud
         jp r_sprites
+
+; ---- smooth scroll offset (presentation only, like FIX23 scrollMode): s = scroll_sub*8/scroll_speed
+r_calc_adj:
+        xor a
+        ld (r_adjs),a
+        ld a,(v_hull_req)
+        or a
+        jp nz,rca_set           ; mothership on screen: plane-B art cannot shift, keep steps
+        ld a,(v_scroll_sub)
+        add a,a
+        add a,a
+        add a,a
+        ld b,a
+        ld a,(v_scroll_speed)
+        or a
+        jp z,rca_set
+        ld c,a
+        ld a,b
+        ld b,0
+rca_d:  sub c
+        jp c,rca_e
+        inc b
+        jp rca_d
+rca_e:  ld a,b
+        and 7
+        ld (r_adjs),a
+rca_set:
+        ld a,(r_adjs)
+        ld (r_adj),a
+        ret
+
+; anchored(L = physical index) -> carry if the original moves it with the terrain
+anchored:
+        ld a,l
+        cp 30
+        jp z,anc_y
+        cp 100
+        jp c,anc_n
+        cp 140
+        jp nc,anc_n
+        sub 100
+        push hl
+        add a,a
+        ld e,a
+        ld d,0
+        ld hl,en_type
+        add hl,de
+        ld c,(hl)
+        inc hl
+        ld b,(hl)               ; BC = type
+        ld hl,en_state-en_type
+        add hl,de
+        push de
+        ld de,en_type
+        add hl,de
+        pop de
+        ld a,(hl)
+        inc hl
+        ld h,(hl)
+        ld l,a                  ; HL = state
+        push hl
+        ld hl,999
+        pop de                  ; DE = state
+        or a
+        sbc hl,de               ; 999 - state < 0 -> dying
+        jp nc,anc_alive
+        ld hl,anc_dead
+        jp anc_scan
+anc_alive:
+        ; 17/18: state < 2 ; 300/301: param == 653
+        ld a,b
+        or a
+        jp nz,anc_big
+        ld a,c
+        cp 17
+        jp z,anc_st2
+        cp 18
+        jp z,anc_st2
+        ld hl,anc_live
+        jp anc_scan
+anc_st2:
+        ld a,d
+        or a
+        jp nz,anc_n2
+        ld a,e
+        cp 2
+        jp c,anc_y2
+        jp anc_n2
+anc_big:
+        ld a,c
+        cp 44                   ; 300 = 0x12C, 301 = 0x12D
+        jp z,anc_par
+        cp 45
+        jp z,anc_par
+        ld hl,anc_live
+        jp anc_scan
+anc_par:
+        pop hl
+        push hl
+        ld a,l
+        sub 100
+        add a,a
+        ld e,a
+        ld d,0
+        ld hl,en_param
+        add hl,de
+        ld a,(hl)
+        cp 653 AND 255
+        jp nz,anc_n2
+        inc hl
+        ld a,(hl)
+        cp 653/256
+        jp nz,anc_n2
+        jp anc_y2
+anc_scan:
+        ; list of types (words), 0xFFFF end ; BC = type
+        ld a,(hl)
+        inc hl
+        ld e,(hl)
+        inc hl
+        cp 0xFF
+        jp nz,anc_cmp
+        ld d,a
+        ld a,e
+        cp 0xFF
+        jp z,anc_n2
+        ld a,d
+anc_cmp:
+        cp c
+        jp nz,anc_scan
+        ld a,e
+        cp b
+        jp nz,anc_scan
+anc_y2: pop hl
+anc_y:  scf
+        ret
+anc_n2: pop hl
+anc_n:  or a
+        ret
+anc_dead: dw 99,101,102,103,106,107,125,64,112,202,0xFFFF
+anc_live: dw 9,64,79,99,101,102,103,106,107,112,125,199,200,201,202,303,114,116,117,203,204,0xFFFF
 
 ; ---- tile sets: A = whole stage, B = intro (mothership launch), C/D/E = downed mothership
 ; descriptor: R4, R10, names bank, names addr(w), width(w), first col(w), hull grids(w), hip(w), versions(b), pad
@@ -1049,34 +1263,38 @@ r_stars:
         ld a,(v_stage)
         cp 1
         ret nz
-        ld b,18
-        ld c,0                  ; star index = row
+        ld c,0                  ; star index = playfield row
 rst_l:
-        push bc
-        ; restore the previous cell if it still shows our star
-        ld hl,r_starc
-        ld e,c
-        ld d,0
+        ; row base VRAM = name + (c+1)*32 -> DE
+        ld a,c
+        inc a
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,VR_NAME
         add hl,de
+        ex de,hl
+        ; restore previous cell (bookkeeping is reset whenever the cell can be overwritten)
+        ld hl,r_starc
+        ld b,0
+        add hl,bc
         ld a,(hl)
         cp 0xFF
         jp z,rst_new
         ld (hl),0xFF
-        call star_addr          ; HL = VRAM of (row c, col a)
-        push hl
-        call vrd
-        ld hl,r_starn
+        ld l,a
+        ld h,0
         add hl,de
-        cp (hl)
-        pop hl
-        jp nz,rst_new
         call vwr
         xor a
         out (0x98),a
 rst_new:
-        ; x = star_x[i] ; if (anim8 & 1) == 0 : x += 256 ; if x >= 576 : x -= 512
-        pop bc
-        push bc
+        ; x = star_x[i] ; if (anim8 & 1) == 0 : x += 256 ; if x >= 576 : x -= 512 ; px = (x-64)/2 + adj
+        push de
         ld l,c
         ld h,0
         add hl,hl
@@ -1089,48 +1307,50 @@ rst_new:
         ld a,(v_anim8)
         and 1
         jp nz,rst_x
-        ld de,256
+        inc h                   ; += 256
+        ld de,-576
         add hl,de
+        jp c,rst_x2             ; x >= 576 -> x - 576 + 64 (= x - 512)
         ld de,576
-        push hl
-        or a
-        sbc hl,de
-        pop hl
-        jp c,rst_x
-        ld de,-512
+        add hl,de
+        jp rst_x
+rst_x2: ld de,64
         add hl,de
 rst_x:  ld de,-64
         add hl,de
         sra h
-        rr l                    ; px
+        rr l
+        ld a,(r_adj)
+        add a,l
+        ld l,a
+        jp nc,rst_x3
+        inc h
+rst_x3: pop de
         ld a,h
         or a
-        jp nz,rst_next          ; px < 0 or > 255
+        jp nz,rst_next
         ld a,l
         ld (r_tmp),a
         rrca
         rrca
         rrca
-        and 31                  ; cx
-        pop bc
-        push bc
-        push af
-        call star_addr
+        and 31
+        ld b,a                  ; cx
+        ld l,a
+        ld h,0
+        add hl,de               ; VRAM cell
         push hl
         call vrd
         pop hl
         or a
-        jp nz,rst_occ
-        ; name = star_names_z[zone][colidx*8 + (px & 7)]
-        pop af
-        pop bc
-        push bc
-        push af
+        jp nz,rst_next          ; occupied (terrain / mothership)
         push hl
-        ld e,c
-        ld d,0
+        ; name = star_names_z[zone][colidx*8 + (px & 7)]
+        push bc
+        ld b,0
         ld hl,star_col_tab
-        add hl,de
+        add hl,bc
+        pop bc
         ld a,(hl)
         add a,a
         add a,a
@@ -1140,76 +1360,37 @@ rst_x:  ld de,-64
         and 7
         add a,e
         ld e,a
+        ld d,0
         ld a,c
         inc a
-        rrca
-        rrca
-        rrca
-        and 3
+        and 0x18
         ld hl,star_names_z0
         jp z,rst_z
         ld hl,star_names_z1
-        dec a
+        cp 8
         jp z,rst_z
         ld hl,star_names_z2
 rst_z:  add hl,de
-        ld a,(hl)
+        ld e,(hl)
         pop hl
-        push af
         call vwr
-        pop af
+        ld a,e
         out (0x98),a
-        ld d,a
-        pop af                  ; cx
-        pop bc
-        push bc
         ld hl,r_starc
         ld e,c
-        ld c,d
         ld d,0
         add hl,de
-        ld (hl),a
-        ld de,18
-        add hl,de
-        ld (hl),c               ; r_starn
-        jp rst_next
-rst_occ:
-        pop af
+        ld (hl),b
 rst_next:
-        pop bc
         inc c
-        dec b
-        jp nz,rst_l
-        ret
-
-; HL = VRAM name address of playfield row C, column A ; preserves DE? (no)
-star_addr:
-        push de
-        ld e,a
         ld a,c
-        inc a
-        ld l,a
-        ld h,0
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        ld a,e
-        or l
-        ld l,a
-        ld de,VR_NAME
-        add hl,de
-        pop de
+        cp 18
+        jp c,rst_l
         ret
 
 ; read one VRAM byte at HL -> A
 vrd:
         di
-        xor a
-        out (0x99),a
-        ld a,0x8E
-        out (0x99),a
         ld a,l
         out (0x99),a
         ld a,h
@@ -1268,6 +1449,18 @@ put_cell:
         call vwr
         pop af
         out (0x98),a
+        ; a star drawn on this cell is gone
+        ld a,(r_prow)
+        cp 18
+        ret nc
+        ld e,a
+        ld d,0
+        ld hl,r_starc
+        add hl,de
+        ld a,(r_pcol)
+        cp (hl)
+        ret nz
+        ld (hl),0xFF
         ret
 
 ; ---- this tick's pokes (queue)
@@ -1556,6 +1749,24 @@ rs_ok:
         ld hl,-24
         add hl,de
         ld (r_y),hl
+        ; smooth scroll: objects not tied to the terrain stay put (cancel the R18 shift)
+        ld a,(r_adj)
+        or a
+        jp z,rs_noadj
+        pop hl                  ; chr
+        pop de                  ; index
+        push de
+        push hl
+        ex de,hl
+        call anchored
+        jp c,rs_noadj
+        ld hl,(r_x)
+        ld a,(r_adj)
+        ld e,a
+        ld d,0
+        add hl,de
+        ld (r_x),hl
+rs_noadj:
         pop hl
         call put_gfx
         pop hl
@@ -1583,6 +1794,12 @@ rs_cp:
         ld hl,-24
         add hl,de
         ld (r_y),hl
+        ld hl,(r_x)
+        ld a,(r_adj)
+        ld e,a
+        ld d,0
+        add hl,de
+        ld (r_x),hl
         ld l,(iy+0)
         ld h,(iy+1)
         call put_gfx
@@ -1616,6 +1833,45 @@ rs_pc:
         pop bc
         djnz rs_pc
 rs_sat:
+        ; rotation: when the VDP reported a 9th sprite on a line, rotate the SAT order every frame
+        ld a,(r_nspr)
+        ld b,a
+        ld a,(STATFL)
+        and 0x40
+        ld a,0
+        jp z,rs_r0
+        ld a,(r_rot)
+        add a,5
+rs_rm:  cp b
+        jp c,rs_r1
+        sub b
+        jp rs_rm
+rs_r1:  ; never start on a CC (second-layer) entry
+        or a
+        jp z,rs_r0
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,SPL+2
+        add hl,de
+        ld e,a
+        ld a,(hl)
+        or a
+        ld a,e
+        jp z,rs_r0
+        dec a
+rs_r0:  ld (r_rot),a
+        ; end pointer
+        ld l,b
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,SPL
+        add hl,de
+        ld (r_spend),hl
         ; pass 3: SAT
         ld hl,VR_SAT
         call vwr
@@ -1623,7 +1879,7 @@ rs_sat:
         or a
         jp z,rs_term
         ld b,a
-        ld iy,SPL
+        call spl_first
 rs_st:
         ld a,(iy+5)
         dec a
@@ -1639,8 +1895,7 @@ rs_x:   out (0x98),a
         out (0x98),a
         xor a
         out (0x98),a
-        ld de,8
-        add iy,de
+        call spl_next
         djnz rs_st
 rs_term:
         ld a,216
@@ -1654,7 +1909,7 @@ rs_term:
         ld (r_cnt),a
         xor a
         ld (r_cnt+1),a          ; SAT index
-        ld iy,SPL
+        call spl_first
         ld ix,CSHADOW
 rs_co:
         ld e,0
@@ -1705,8 +1960,7 @@ rs_cl:  ld a,(hl)
         djnz rs_cl
 rs_cn:  ld de,3
         add ix,de
-        ld de,8
-        add iy,de
+        call spl_next
         ld hl,r_cnt+1
         inc (hl)
         ld hl,r_cnt
@@ -1715,6 +1969,31 @@ rs_cn:  ld de,3
 rs_end:
         ld a,(v_data_bank)
         ld (0x7000),a
+        ret
+
+; IY = first entry in SAT order ; spl_next: advance with wrap (preserves BC)
+spl_first:
+        ld a,(r_rot)
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,SPL
+        add hl,de
+        push hl
+        pop iy
+        ret
+spl_next:
+        ld de,8
+        add iy,de
+        push iy
+        pop hl
+        ld de,(r_spend)
+        or a
+        sbc hl,de
+        ret c
+        ld iy,SPL
         ret
 
 ; put_gfx: HL = chr / gfx id, (r_x, r_y) = origin ; appends cells to SPL (BANK_VID mapped)
@@ -1959,6 +2238,13 @@ cs_noold:
         add hl,de
         ld bc,0x2098
         otir
+        ; the V9938 address counter carries into R14 when slot 63 ends at 0x4000: reset it
+        di
+        xor a
+        out (0x99),a
+        ld a,0x8E
+        out (0x99),a
+        ei
         ld a,(r_hand)
 cs_mark:
         push af
