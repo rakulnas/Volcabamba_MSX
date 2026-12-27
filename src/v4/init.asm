@@ -4,6 +4,12 @@
 star_init:
         dw 472,152,328,224,544,188,176,400,288,128,504,240,352,176,480,64,288,416,152,288,472
 
+; stage_restart (label_697 -> label_039/040): next stage, score / lives kept
+stage_restart:
+        call es_clear
+        call player_init
+        jp stage_init
+
 ; continue_game (label_038 after CONTINUE): score/lives/extend/stones reset, same stage restarts
 continue_game:
         ld hl,3
@@ -25,8 +31,6 @@ continue_game:
 
 ; new_game: stage = 1, lives = 3, score = 0 (keeps hiscore)
 new_game:
-        ld hl,1
-        ld (v_stage),hl
         ld hl,3
         ld (v_lives),hl
         ld hl,0
@@ -106,23 +110,23 @@ stage_init:
         ld bc,400-1
         ld (hl),0
         ldir
-        ; stage 1 tables
-        ld hl,STAGE1_COLS
+        ; stage tables from the module (page 2 = this stage's data bank)
+        ld hl,(STG_PARAMS)
         ld (v_map_cols),hl
-        ld hl,340
+        ld hl,(STG_PARAMS+2)
         ld (v_ram_col0),hl
-        ld hl,504
+        ld hl,(STG_PARAMS+4)
         ld (v_ram_col1),hl
-        ld a,BANK_MAP
+        ld a,(STG_PARAMS+6)
         ld (v_map_bank),a
-        ld a,BANK_SCRIPT
+        ld a,(STG_PARAMS+7)
         ld (v_script_bank),a
-        ld a,BANK_ATTR
+        ld a,(STG_PARAMS+8)
         call set_bank2
         ld hl,0x8000
         ld de,ATTR_TAB
         ld bc,1024
         ldir
-        ld a,BANK_DATA
+        ld a,(v_data_bank)
         jp set_bank2
 

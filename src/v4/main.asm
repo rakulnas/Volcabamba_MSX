@@ -4,7 +4,7 @@
 ; reached through a RAM trampoline (page 1 switch).
 ; =============================================================================
         include "ram.inc"
-        include "banks.inc"
+        include "gen/rom_map.inc"
 
 ; ---- BIOS
 CHGMOD  equ 0x005F
@@ -72,6 +72,21 @@ r_fast   equ 0xECF2              ; 1 on Z80 machines (MSX2/2+): lighter presenta
 r_half   equ 0xECF3
 r_gocnt  equ 0xECF4
 r_tsy    equ 0xECF5
+; per-stage video descriptor (copied at stage start)
+r_bvid   equ 0xE0C0
+r_bn1    equ 0xE0C1
+r_bn2    equ 0xE0C2
+r_bcpat  equ 0xE0C3
+r_bccol  equ 0xE0C4
+r_cols   equ 0xE0C5
+r_pchr2g equ 0xE0C7
+r_pgtab  equ 0xE0C9
+r_pgent  equ 0xE0CB
+HUDN     equ 0xE000             ; template 30, digits 10, stones 3, stars 3 x 24 (115 bytes)
+HUD_DIG  equ HUDN+30
+HUD_STO  equ HUDN+40
+HUD_STAR equ HUDN+43
+ZLUT     equ 0xB000             ; zone LUT in the names-2 bank
 STATFL   equ 0xF3E7
 r_isrph  equ 0xECEC             ; line-interrupt phase
 ISR_RAM  equ 0xF060             ; H.KEYI handler copy (page 3: valid whatever bank is in page 1)
@@ -112,8 +127,6 @@ boot:
         di
         ld sp,0xF380
         call enable_cart_page2
-        ld a,BANK_DATA
-        ld (0x7000),a
         ; clear work RAM C000-EFDF
         ld hl,0xC000
         ld de,0xC001
@@ -129,17 +142,15 @@ boot:
         ld a,(0x002D)
         cp 3
         ld a,BANK_LOGIC
-        ld b,BANK_DATA
         jp nc,bt_exact
         ld a,1
         ld (r_fast),a
         ld a,BANK_LOGICF
-        ld b,BANK_DATAF
 bt_exact:
         ld (TRAMP+1),a
-        ld a,b
-        ld (v_data_bank),a
-        ld (0x7000),a
+        ld hl,1
+        ld (v_stage),hl
+        call set_stage_bank
         ld a,(RG9SAV)
         and 2
         ld (r_pal),a
@@ -156,6 +167,9 @@ no_r800:
         call im2_on
 game_start:
         call title_screen
+        ld hl,START_STAGE
+        ld (v_stage),hl
+        call set_stage_bank
         ld hl,0x4003            ; new_game
         call logic_call
 stage_start:
@@ -206,22 +220,36 @@ ml_paced:
         call logic_call
         jp stage_start
 stage_cleared:
-        ; label_672: black, then the next stage (only stage 1 exists in this build -> title)
+        ; label_672: black, then the next stage (label_697 -> label_039/040) or the ending
         call black_screen
         ld b,12
         call wait_frames
+        ld hl,(v_stage)
+        inc hl
+        ld (v_stage),hl
+        ld a,l
+        cp MAX_STAGE+1
+        jp nc,ending
+        call set_stage_bank
+        ld hl,0x400F            ; stage_restart (score / lives kept)
+        call logic_call
+        jp stage_start
+
+; ending card (Earth) until fire, then the title (the animated ending comes with stage 6)
+ending:
+        ld a,CARD_EARTH
+        call fe_show_bank
+        call wait_fire
         jp game_start
 
-; ---- front-end screens (SCREEN 4 images in BANK_FRONT)
-fe_title_tab:
-        dw T_TITLE_Z0_PAT,T_TITLE_Z0_PAT_N,T_TITLE_Z1_PAT,T_TITLE_Z1_PAT_N,T_TITLE_Z2_PAT,T_TITLE_Z2_PAT_N
-        dw T_TITLE_Z0_COL,T_TITLE_Z0_COL_N,T_TITLE_Z1_COL,T_TITLE_Z1_COL_N,T_TITLE_Z2_COL,T_TITLE_Z2_COL_N
-        dw T_TITLE_NAMES,768
-fe_area1_tab:
-        dw T_AREA1_Z0_PAT,T_AREA1_Z0_PAT_N,T_AREA1_Z1_PAT,T_AREA1_Z1_PAT_N,T_AREA1_Z2_PAT,T_AREA1_Z2_PAT_N
-        dw T_AREA1_Z0_COL,T_AREA1_Z0_COL_N,T_AREA1_Z1_COL,T_AREA1_Z1_COL_N,T_AREA1_Z2_COL,T_AREA1_Z2_COL_N
-        dw T_AREA1_NAMES,768
+; ---- front-end screens: card banks hold [7 x (addr,len)] + data (zones, names)
 fe_dst: dw 0x0000,0x0800,0x1000,0x2000,0x2800,0x3000,0x1800
+
+; fe_show_bank: A = card bank
+fe_show_bank:
+        ld (r_tmp),a
+        ld ix,0x8000
+        jp fe_show
 
 ; fe_show: IX = table -> image on screen (display blanked while loading)
 fe_show:
@@ -248,7 +276,7 @@ fe_show:
         ld bc,768
         xor a
         call vfill
-        ld a,BANK_FRONT
+        ld a,(r_tmp)
         ld (0x7000),a
         ld iy,fe_dst
         ld b,7
@@ -318,13 +346,19 @@ wf_prs: halt
         ret
 
 title_screen:
-        ld ix,fe_title_tab
-        call fe_show
+        ld a,CARD_TITLE
+        call fe_show_bank
         jp wait_fire
 
 area_card:
-        ld ix,fe_area1_tab
-        call fe_show
+        ld a,(v_stage)
+        dec a
+        ld e,a
+        ld d,0
+        ld hl,card_tab
+        add hl,de
+        ld a,(hl)
+        call fe_show_bank
         ld b,50
         call wait_frames
         ret
@@ -360,7 +394,7 @@ gos_rel:
         ld a,190
         ld (r_gocnt),a
 gos_l:
-        ld a,BANK_VID
+        ld a,(r_bvid)
         ld (0x7000),a
         xor a
         ld (r_nspr),a
@@ -746,33 +780,29 @@ stage_video:
         ld b,a
         ld c,1
         call vreg
-        ld a,BANK_VID
+        call stage_desc         ; banks / pointers / HUD names of the current stage
+        ld a,(r_bvid)
         ld (0x7000),a
-        ld hl,VR_PGEN
-        ld de,vid_z0p
-        ld bc,S1_Z0_N*8
+        ld ix,0x8000
+        ld iy,sv_dst
+        ld b,6
+sv_z:   push bc
+        ld l,(iy+0)
+        ld h,(iy+1)
+        ld e,(ix+0)
+        ld d,(ix+1)
+        ld c,(ix+2)
+        ld b,(ix+3)
         call vcopy
-        ld hl,VR_PGEN+0x800
-        ld de,vid_z1p
-        ld bc,S1_Z1_N*8
-        call vcopy
-        ld hl,VR_PGEN+0x1000
-        ld de,vid_z2p
-        ld bc,S1_Z2_N*8
-        call vcopy
-        ld hl,VR_COL
-        ld de,vid_z0c
-        ld bc,S1_Z0_N*8
-        call vcopy
-        ld hl,VR_COL+0x800
-        ld de,vid_z1c
-        ld bc,S1_Z1_N*8
-        call vcopy
-        ld hl,VR_COL+0x1000
-        ld de,vid_z2c
-        ld bc,S1_Z2_N*8
-        call vcopy
-        call load_sets
+        ld de,4
+        add ix,de
+        inc iy
+        inc iy
+        pop bc
+        djnz sv_z
+        ld a,(v_stage)
+        cp 1
+        call z,load_sets        ; mothership tile sets: stage 1 only
         ld a,(v_data_bank)
         ld (0x7000),a
         ; names: clear, HUD template, stones row
@@ -781,13 +811,13 @@ stage_video:
         xor a
         call vfill
         ld hl,VR_NAME
-        ld de,hud_template_names
+        ld de,HUDN
         ld bc,30
         call vcopy
         ld hl,VR_NAME+23*32+1
         call vwr
         ld b,30
-        ld a,(stone_names)
+        ld a,(HUD_STO)
 st_l:   out (0x98),a
         djnz st_l
         ; sprites: terminator, cache reset
@@ -949,6 +979,56 @@ vwr17:
         ei
         ret
 
+sv_dst: dw VR_PGEN,VR_PGEN+0x800,VR_PGEN+0x1000,VR_COL,VR_COL+0x800,VR_COL+0x1000
+
+; stage_desc: copy the current stage's descriptor (ROM map) and VID header data to RAM
+stage_desc:
+        ld a,(v_stage)
+        dec a
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl               ; *8
+        ld de,stage_rom_tab
+        add hl,de
+        ld de,r_bvid
+        ld bc,7                 ; vid, n1, n2, cpat, ccol, cols(w)
+        ldir
+        ld a,(r_bvid)
+        ld (0x7000),a
+        ld hl,(0x8018)
+        ld (r_pchr2g),hl
+        ld hl,(0x801A)
+        ld (r_pgtab),hl
+        ld hl,(0x801C)
+        ld (r_pgent),hl
+        ld hl,0x8020
+        ld de,HUDN
+        ld bc,115
+        ldir
+        ld a,(v_data_bank)
+        ld (0x7000),a
+        ret
+
+; data bank of the current stage for the running logic variant -> v_data_bank
+set_stage_bank:
+        ld a,(v_stage)
+        dec a
+        add a,a
+        ld e,a
+        ld d,0
+        ld hl,stage_data_tab
+        add hl,de
+        ld a,(r_fast)
+        or a
+        jp z,ssb_e
+        inc hl
+ssb_e:  ld a,(hl)
+        ld (v_data_bank),a
+        ld (0x7000),a
+        ret
+
 ; =============================================================================
 render:
         call r_calc_adj
@@ -1098,8 +1178,8 @@ anc_tab:
 ; ---- tile sets: A = whole stage, B = intro (mothership launch), C/D/E = downed mothership
 ; descriptor: R4, R10, names bank, names addr(w), width(w), first col(w), hull grids(w), hip(w), versions(b), pad
 set_desc:
-        db 0x03,0x00,BANK_NAMES
-        dw 0x8000,STAGE1_COLS,0,0,0
+        db 0x03,0x00,0          ; set A: names come from the stage's two names banks (see r_names)
+        dw 0x8000,0,0,0,0
         db 0,0,0
         db 0x0B,0x01,BANK_HULLB
         dw T_B_NAMES,48,0,T_B_HULL,T_B_HIP
@@ -1227,6 +1307,15 @@ rn_go:
         jp z,rn_nohull
         call hull_rect
 rn_nohull:
+        ; set A: stage names (rows 0..10 bank n1, 11..21 bank n2), width = stage columns
+        ld a,(r_set)
+        or a
+        jp nz,rn_src
+        ld hl,(r_cols)
+        ld (rd_desc+SD_W),hl
+        ld a,(r_bn1)
+        ld (0x7000),a
+rn_src:
         ; source = names + (scroll_col - c0)
         ld hl,(v_scroll_col)
         ld de,(rd_desc+SD_C0)
@@ -1270,6 +1359,9 @@ rn_next:
         ld a,(rd_row)
         inc a
         ld (rd_row),a
+        cp 11
+        call z,rn_half2         ; set A: rows 11..21 live in the second names bank
+        ld a,(rd_row)
         cp 22
         jp c,rn_row
         ; tile-set registers
@@ -1317,6 +1409,18 @@ rn_ps:
 rn_done:
         ld a,(v_data_bank)
         ld (0x7000),a
+        ret
+
+rn_half2:
+        ld a,(r_set)
+        or a
+        ret nz
+        ld a,(r_bn2)
+        ld (0x7000),a
+        ld hl,(v_scroll_col)
+        ld de,0x8000
+        add hl,de
+        ld (rd_src),hl
         ret
 
 ; hull_rect: tx0 = x0/16, ty0 = (y0-8)/16 (C truncation), w/h clamped like FIX23 draw_hull
@@ -1622,12 +1726,12 @@ rst_x3: pop de
         ld a,c
         inc a
         and 0x18
-        ld hl,star_names_z0
+        ld hl,HUD_STAR
         jp z,rst_z
-        ld hl,star_names_z1
+        ld hl,HUD_STAR+24
         cp 8
         jp z,rst_z
-        ld hl,star_names_z2
+        ld hl,HUD_STAR+48
 rst_z:  add hl,de
         ld e,(hl)
         pop hl
@@ -1687,7 +1791,7 @@ put_cell:
         and 3
         add a,a
         add a,a
-        add a,0x80+(STAGE1_COLS*22)/256+1   ; zlut placed at next 256-boundary after names
+        add a,ZLUT/256
         ld h,a
         ld l,0
         add hl,bc
@@ -1731,7 +1835,7 @@ r_pokes:
         or a
         ret z
         ld b,a
-        ld a,BANK_NAMES
+        ld a,(r_bn2)
         ld (0x7000),a
         ld hl,POKEQ
 rp_l:
@@ -1816,9 +1920,9 @@ rh_sl:  ld a,(de)
         push de
         push hl
         or a
-        ld a,(stone_names)
+        ld a,(HUD_STO)
         jp z,rh_s0
-        ld a,(stone_names+1)
+        ld a,(HUD_STO+1)
 rh_s0:  push af
         ld a,c
         ld l,a
@@ -1841,7 +1945,7 @@ digit_out:
         push hl
         ld e,a
         ld d,0
-        ld hl,hud_digit_names
+        ld hl,HUD_DIG
         add hl,de
         ld a,(hl)
         out (0x98),a
@@ -1958,9 +2062,9 @@ pow10:  dw 16960,15,34464,1,10000,0,1000,0,100,0,10,0,1,0
 
 ; =============================================================================
 ; sprites
-; pass 1 (BANK_VID): es records 149..0 (shots 140..145 invisible) then copies -> SPL
+; pass 1 (vid bank): es records 149..0 (shots 140..145 invisible) then copies -> SPL
 r_sprites:
-        ld a,BANK_VID
+        ld a,(r_bvid)
         ld (0x7000),a
         xor a
         ld (r_nspr),a
@@ -2072,7 +2176,7 @@ rs_cp:
         jp nz,rs_cp
 rs_p2:
         ; pass 2 (BANK_CPAT): pattern cache -> entry+6 = slot
-        ld a,BANK_CPAT
+        ld a,(r_bcpat)
         ld (0x7000),a
         ld a,(r_frame)
         inc a
@@ -2170,7 +2274,7 @@ rs_term:
         ld a,216
         out (0x98),a
         ; pass 4 (BANK_CCOL): SAT-slot line colours, only when (cell, flags) changed
-        ld a,BANK_CCOL
+        ld a,(r_bccol)
         ld (0x7000),a
         ld a,(r_nspr)
         or a
@@ -2283,7 +2387,7 @@ put_gfx:
         sbc hl,de
         pop hl
         ret nc
-        ld de,vid_chr2g
+        ld de,(r_pchr2g)
         add hl,de
         ld a,(hl)
         or a
@@ -2295,7 +2399,7 @@ put_gfx:
         ld d,h
         add hl,hl
         add hl,de               ; *3
-        ld de,vid_gtab
+        ld de,(r_pgtab)
         add hl,de
         ld a,(hl)               ; count
         or a
@@ -2310,7 +2414,7 @@ put_gfx:
         add hl,hl
         add hl,de
         add hl,hl               ; *6
-        ld de,vid_gent
+        ld de,(r_pgent)
         add hl,de
 pg_l:
         ld a,(r_nspr)
@@ -2551,7 +2655,7 @@ enable_cart_page2:
         jp ENASLT
 
         include "gen/stages.inc"
-        include "gen/s1_video.inc"
+        include "gen/rom_tabs.inc"
         include "gen/s1_sets.inc"
 main_end:
         IF main_end > 0x8000
@@ -2559,19 +2663,3 @@ main_end:
         ENDIF
         ds 0x8000-$,0xFF
 
-; ---- BANK_VID contents (page 2 addresses)
-        org 0x8000
-vid_z0p: incbin "gen/s1_z0_pat.bin"
-vid_z1p: incbin "gen/s1_z1_pat.bin"
-vid_z2p: incbin "gen/s1_z2_pat.bin"
-vid_z0c: incbin "gen/s1_z0_col.bin"
-vid_z1c: incbin "gen/s1_z1_col.bin"
-vid_z2c: incbin "gen/s1_z2_col.bin"
-vid_chr2g: incbin "gen/s1_chr2g.bin"
-vid_gtab: incbin "gen/s1_gtab.bin"
-vid_gent: incbin "gen/s1_gent.bin"
-vid_end:
-        IF vid_end > 0xC000
-        .ERROR video bank overflow
-        ENDIF
-        ds 0xC000-$,0xFF

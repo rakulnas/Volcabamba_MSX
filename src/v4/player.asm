@@ -1025,7 +1025,7 @@ p96_set:
         ld de,(v_pl_y)
         ld bc,(v_pl_chr)
         call es_set
-        jp flame591
+        jp STG_FLAME
 
 p96_shots:
         ld b,0
@@ -1138,9 +1138,3 @@ pi_cl:  ld (hl),0
         djnz pi_cl
         ret
 
-; label_591 (stage 2 only)
-flame591:
-        ld a,(v_stage)
-        cp 2
-        ret nz
-        ret                     ; implemented with the stage-2 module

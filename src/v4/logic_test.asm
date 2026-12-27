@@ -201,6 +201,8 @@ enable_cart_page2:
         include "enemies.asm"
         include "init.asm"
         include "gen/stages.inc"
+        include "gen/adir.inc"
+        include "stage_jt.inc"
 code_end:
         IF code_end > 0x8000
         .ERROR bank 0 overflow
@@ -208,10 +210,8 @@ code_end:
         ds 0x8000-$,0xFF
 ; ---- bank 1 (page 2 data bank)
         include "gen/chrdef.inc"
-        include "gen/adir.inc"
-; ---- stage-specific logic lives in page 2 with the data (page-2 switches always restore the data bank)
-        include "stage1.asm"
-        include "s1_enemies.asm"
+; ---- stage module: jump table at STG_JT, then the stage logic (page-2 switches always restore the data bank)
+        include "stage_sel.inc"
 data_end:
         IF data_end > 0xC000
         .ERROR data bank overflow

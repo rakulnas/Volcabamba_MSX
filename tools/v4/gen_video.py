@@ -132,6 +132,12 @@ if ST == 1:
     for r0, ids in tabs:
         for k, i in enumerate(ids):
             poke_rows.add((r0 + k, i))
+if ST == 2:
+    # label_610/613 gates (rows 8..12)
+    for ids in ([138, 139, 148, 149], [128, 129, 158, 159], [118, 119, 168, 169], [108, 109, 178, 179], [98, 99, 188, 189], [0]):
+        for i in ids:
+            for r in range(8, 13):
+                poke_rows.add((r, i))
 zlut = bytearray(3 * 1024)
 for (r, i) in sorted(poke_rows):
     z = zone_of_row(r)
@@ -292,3 +298,29 @@ for z in range(3):
 (OUT / f's{ST}_video.inc').write_text('\n'.join(inc) + '\n')
 print(json.dumps({'hull_sets': hull_info, 'zones': [len(x) for x in zpat], 'cells': len(cell_list), 'cell_bytes': len(cpat) + len(ccol),
                   'gent': len(ent), 'gfx': len(gfx), 'layer2_pixels': layer2_pixels}))
+
+# ------------------------------------------------------------------ stage bank blobs
+import struct
+def vid_blob():
+    hdr = bytearray(0xA0)
+    body = bytearray()
+    parts = [b''.join(SA.pat[0]), b''.join(SA.pat[1]), b''.join(SA.pat[2]),
+             b''.join(SA.col[0]), b''.join(SA.col[1]), b''.join(SA.col[2]), bytes(chr2g), bytes(gtab), bytes(ent)]
+    addrs = []
+    for part in parts:
+        addrs.append(0x80A0 + len(body)); body += part
+    for k in range(6):
+        struct.pack_into('<HH', hdr, k * 4, addrs[k], len(parts[k]))
+    struct.pack_into('<HHH', hdr, 0x18, addrs[6], addrs[7], addrs[8])
+    hudblk = bytes(SA.hud_template) + bytes(SA.hud_digits) + bytes(SA.stones) + b''.join(bytes(x) for x in SA.stars)
+    assert len(hudblk) == 115
+    hdr[0x20:0x20 + 115] = hudblk
+    blob = bytes(hdr) + bytes(body)
+    assert len(blob) <= 0x4000, len(blob)
+    return blob
+(OUT / f's{ST}_vidbank.bin').write_bytes(vid_blob())
+n1 = b''.join(names[r * COLS:(r + 1) * COLS] for r in range(11))
+n2 = b''.join(names[r * COLS:(r + 1) * COLS] for r in range(11, 22))
+assert len(n2) <= 0x3000
+(OUT / f's{ST}_n1bank.bin').write_bytes(n1)
+(OUT / f's{ST}_n2bank.bin').write_bytes(n2 + b'\0' * (0x3000 - len(n2)) + bytes(zlut))

@@ -14,6 +14,7 @@ def build(stage=1, inv=1, inmode=0, fast=0):
     out = Path(tempfile.gettempdir()) / 'v4lt'
     out.mkdir(exist_ok=True)
     code = out / 'code.bin'
+    (V4 / 'stage_sel.inc').write_text(f'        include "module_s{stage}.asm"\n')
     r = subprocess.run(['pasmo', '--equ', f'INV={inv}', '--equ', f'INMODE={inmode}', '--equ', f'TEST_STAGE={stage}', '--equ', f'FAST={fast}', '--bin', 'logic_test.asm', str(code), str(out / 'lt.sym')], cwd=V4,
                        capture_output=True, text=True)
     if r.returncode:

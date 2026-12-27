@@ -82,3 +82,41 @@ CMPVK   MACRO var, k
         ld de,k
         call scmp
         ENDM
+
+; HL = en_param[cur_i]
+PARAM   MACRO
+        ENGET en_param
+        ENDM
+
+; spawn349(id, cur_x+dx, cur_y+dy, sc, hp, param)  (all constants)
+SPAWN   MACRO id, dx, dy, sc, hp, prm
+        ld hl,id
+        ld (sp_id),hl
+        ld hl,(v_cur_x)
+        ld de,dx
+        add hl,de
+        ld (sp_x),hl
+        ld hl,(v_cur_y)
+        ld de,dy
+        add hl,de
+        ld (sp_y),hl
+        ld hl,sc
+        ld (sp_sc),hl
+        ld hl,hp
+        ld (sp_hp),hl
+        ld hl,prm
+        ld (sp_param),hl
+        call spawn349
+        ENDM
+
+; A = signed constant compare helpers: jump if HL (signed) < k
+JLT     MACRO k, lab
+        ld de,k
+        call scmp
+        jp c,lab
+        ENDM
+JGE     MACRO k, lab
+        ld de,k
+        call scmp
+        jp nc,lab
+        ENDM

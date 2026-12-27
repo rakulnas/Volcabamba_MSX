@@ -13,7 +13,7 @@ game_tick:
         ld (v_hull_req),a
         call scroll_tick
 gtp_0:
-        call stars082
+        call STG_STARS
 gtp_1:
         call events_tick
 gtp_2:
@@ -102,9 +102,9 @@ gt_end:
 
 ; ---------------------------------------------------------------- per-stage dispatch
 scroll_tick:
-        jp scroll053            ; stage 1 (other stages: v4 stage modules)
+        jp STG_SCROLL
 events_tick:
-        jp events585
+        jp STG_EVENTS
 
 ; ---------------------------------------------------------------- label_119/121 script
 script119:

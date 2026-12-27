@@ -34,7 +34,7 @@ e122_found:
         ld l,b
         ld h,0
         ld (v_cur_i),hl
-        call enemy_update
+        call STG_ENEMY
         ld hl,(v_cur_i)
         inc hl
         ld (v_cur_i),hl
@@ -509,7 +509,7 @@ d366_e: cp 106
         call addx
         ld a,8
         call addy
-        call switch605
+        call STG_SW605
         jp d365_frame
 d366_f: cp 107
         jp nz,d366_g
@@ -517,7 +517,7 @@ d366_f: cp 107
         call addx
         ld a,8
         call addy
-        call switch606
+        call STG_SW606
         jp d365_frame
 d366_g: cp 64
         jp nz,d366_h
